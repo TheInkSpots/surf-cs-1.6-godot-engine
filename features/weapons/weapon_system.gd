@@ -1,0 +1,375 @@
+class_name WeaponSystem
+extends Node
+
+## Manages CS 1.6 player arsenal, ammo, reloading, post-raycast recoil kick,
+## nodeless PhysicsDirectSpaceState3D hitscan, 4-zone hitboxes, HE grenades,
+## silencer/burst/zoom toggles, and BombTarget C4 plant/defuse.
+
+signal recoil_kick_requested(pitch_deg: float, yaw_deg: float)
+signal fov_override_changed(target_fov: float)
+signal c4_planted(site: StringName, world_pos: Vector3)
+signal c4_defused()
+signal sfx_requested(sfx_id: StringName)
+
+var owner_id: int = 0
+var owner_name: String = "Player"
+var owner_team: int = SourceConstants.Team.TERRORIST
+var exclude_rids: Array[RID] = []
+
+# Slot -> weapon_id (StringName)
+var slots: Dictionary = {}
+var active_slot: int = WeaponData.Slot.SECONDARY
+var active_weapon: WeaponData
+
+# Per-weapon ammo state: weapon_id -> {"clip": int, "reserve": int}
+var ammo_state: Dictionary = {}
+
+var _fire_cooldown: float = 0.0
+var _reload_timer: float = 0.0
+var _spray_index: int = 0
+var _spray_reset_timer: float = 0.0
+var _burst_remaining: int = 0
+var _burst_timer: float = 0.0
+
+var silenced: bool = false
+var burst_mode: bool = false
+var zoom_level: int = 0
+
+# C4 plant/defuse state
+var _plant_progress: float = 0.0
+var _defuse_progress: float = 0.0
+const C4_PLANT_DURATION: float = 3.2
+
+func _ready() -> void:
+	reset_loadout(SourceConstants.Team.TERRORIST, false)
+
+func reset_loadout(team: int, give_c4: bool) -> void:
+	owner_team = team
+	slots.clear()
+	ammo_state.clear()
+	slots[WeaponData.Slot.MELEE] = &"knife"
+	slots[WeaponData.Slot.UTILITY] = &"gravgun"
+	slots[WeaponData.Slot.GRENADE] = &"hegrenade"
+	_init_ammo(&"hegrenade")
+
+	var starter_pistol: StringName = &"glock" if team == SourceConstants.Team.TERRORIST else &"usp"
+	slots[WeaponData.Slot.SECONDARY] = starter_pistol
+	_init_ammo(starter_pistol)
+
+	if give_c4 and team == SourceConstants.Team.TERRORIST:
+		slots[WeaponData.Slot.BOMB] = &"c4"
+		_init_ammo(&"c4")
+
+	equip_slot(WeaponData.Slot.SECONDARY)
+
+func give_weapon(weapon_id: StringName, auto_equip: bool = true) -> void:
+	var data: WeaponData = WeaponCatalog.get_weapon(weapon_id)
+	slots[data.slot] = weapon_id
+	_init_ammo(weapon_id)
+	if auto_equip:
+		equip_slot(data.slot)
+	else:
+		_emit_weapon_hud()
+
+func equip_slot(slot_num: int) -> bool:
+	if not slots.has(slot_num):
+		return false
+	active_slot = slot_num
+	var wid: StringName = slots[slot_num]
+	active_weapon = WeaponCatalog.get_weapon(wid)
+	_reload_timer = 0.0
+	_burst_remaining = 0
+	_spray_index = 0
+	zoom_level = 0
+	silenced = false
+	burst_mode = false
+	fov_override_changed.emit(90.0)
+	_emit_weapon_hud()
+	return true
+
+func get_max_speed_hu() -> float:
+	if active_weapon == null:
+		return 250.0
+	var spd: float = active_weapon.max_speed_hu
+	if zoom_level > 0:
+		spd *= 0.65
+	return spd
+
+func is_reloading() -> bool:
+	return _reload_timer > 0.0
+
+func is_scoped() -> bool:
+	return zoom_level > 0
+
+func start_reload() -> void:
+	if active_weapon == null or active_weapon.clip_size <= 0 or _reload_timer > 0.0:
+		return
+	var st: Dictionary = ammo_state.get(active_weapon.weapon_id, {"clip": 0, "reserve": 0})
+	if st["clip"] >= active_weapon.clip_size or st["reserve"] <= 0:
+		return
+	_reload_timer = active_weapon.reload_time
+	zoom_level = 0
+	fov_override_changed.emit(90.0)
+
+func toggle_secondary_action() -> void:
+	if active_weapon == null:
+		return
+	if active_weapon.has_zoom:
+		zoom_level = (zoom_level + 1) % 3
+		var fov: float = 90.0
+		if zoom_level == 1:
+			fov = active_weapon.zoom_fov_1
+		elif zoom_level == 2:
+			fov = active_weapon.zoom_fov_2
+		fov_override_changed.emit(fov)
+		_emit_weapon_hud()
+	elif active_weapon.has_silencer:
+		silenced = not silenced
+		_emit_weapon_hud()
+	elif active_weapon.has_burst:
+		burst_mode = not burst_mode
+		_emit_weapon_hud()
+
+func step_weapons(
+	dt: float,
+	camera: Camera3D,
+	world_root: Node3D,
+	viewmodel: ViewmodelRig,
+	horiz_speed_hu: float,
+	on_ground: bool,
+	fire_held: bool,
+	fire_just_pressed: bool,
+	use_held: bool,
+	in_bomb_site: StringName,
+	planted_c4_pos: Vector3,
+	is_c4_planted: bool,
+	has_defuse_kit: bool,
+	player_pos: Vector3
+) -> void:
+	if _fire_cooldown > 0.0:
+		_fire_cooldown = maxf(_fire_cooldown - dt, 0.0)
+
+	if _spray_reset_timer > 0.0:
+		_spray_reset_timer = maxf(_spray_reset_timer - dt, 0.0)
+		if is_zero_approx(_spray_reset_timer):
+			_spray_index = 0
+
+	if _reload_timer > 0.0:
+		_reload_timer -= dt
+		if _reload_timer <= 0.0:
+			_finish_reload()
+
+	# Handle queued 3-round burst shots
+	if _burst_remaining > 0:
+		_burst_timer -= dt
+		if _burst_timer <= 0.0:
+			_burst_remaining -= 1
+			_burst_timer = 0.065
+			_execute_gun_shot(camera, viewmodel, horiz_speed_hu, on_ground)
+
+	# Handle C4 planting (Terrorist in BombTarget A/B holding fire with C4)
+	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.BOMB:
+		if fire_held and in_bomb_site != &"" and not is_c4_planted and on_ground:
+			_plant_progress += dt
+			EventBus.bomb_status_changed.emit(&"planting", in_bomb_site, clampf(_plant_progress / C4_PLANT_DURATION, 0.0, 1.0), 0.0)
+			if _plant_progress >= C4_PLANT_DURATION:
+				_plant_progress = 0.0
+				slots.erase(WeaponData.Slot.BOMB)
+				c4_planted.emit(in_bomb_site, player_pos)
+				equip_slot(WeaponData.Slot.SECONDARY)
+		elif _plant_progress > 0.0:
+			_plant_progress = 0.0
+			EventBus.bomb_status_changed.emit(&"idle", &"", 0.0, 0.0)
+		return
+
+	# Handle CT C4 defusal (HOLD E within 115u of planted C4)
+	if is_c4_planted and owner_team == SourceConstants.Team.COUNTER_TERRORIST:
+		var dist_hu: float = SourceConstants.m_to_hu(player_pos.distance_to(planted_c4_pos))
+		if use_held and dist_hu <= 115.0:
+			var defuse_dur: float = 5.0 if has_defuse_kit else 10.0
+			_defuse_progress += dt
+			EventBus.bomb_status_changed.emit(&"defusing", &"", clampf(_defuse_progress / defuse_dur, 0.0, 1.0), 0.0)
+			if _defuse_progress >= defuse_dur:
+				_defuse_progress = 0.0
+				c4_defused.emit()
+		elif _defuse_progress > 0.0:
+			_defuse_progress = 0.0
+			EventBus.bomb_status_changed.emit(&"planted", &"", 0.0, 0.0)
+
+	if active_weapon == null or _reload_timer > 0.0 or _fire_cooldown > 0.0:
+		return
+
+	var want_fire: bool = fire_held if active_weapon.automatic else fire_just_pressed
+	if not want_fire:
+		return
+
+	match active_weapon.fire_kind:
+		WeaponData.FireKind.HITSCAN:
+			var st: Dictionary = ammo_state[active_weapon.weapon_id]
+			if st["clip"] <= 0:
+				start_reload()
+				return
+			_execute_gun_shot(camera, viewmodel, horiz_speed_hu, on_ground)
+			if burst_mode and active_weapon.has_burst:
+				_burst_remaining = mini(2, st["clip"])
+				_burst_timer = 0.065
+				_fire_cooldown = active_weapon.fire_interval * 2.4
+			else:
+				_fire_cooldown = active_weapon.fire_interval
+		WeaponData.FireKind.MELEE:
+			_execute_melee_swing(camera, viewmodel)
+			_fire_cooldown = active_weapon.fire_interval
+		WeaponData.FireKind.GRENADE:
+			var st_g: Dictionary = ammo_state.get(&"hegrenade", {"clip": 0, "reserve": 0})
+			if st_g["clip"] > 0:
+				st_g["clip"] -= 1
+				_throw_he_grenade(camera, world_root)
+				_fire_cooldown = active_weapon.fire_interval
+				_emit_weapon_hud()
+				if st_g["clip"] <= 0:
+					equip_slot(WeaponData.Slot.SECONDARY)
+
+## Post-raycast recoil ordering invariant:
+## Executes hitscan raycast along pre-kick aim vector BEFORE applying camera recoil kick!
+func _execute_gun_shot(camera: Camera3D, viewmodel: ViewmodelRig, horiz_speed_hu: float, on_ground: bool) -> void:
+	var st: Dictionary = ammo_state[active_weapon.weapon_id]
+	if st["clip"] <= 0:
+		return
+	st["clip"] -= 1
+
+	var spread: float = active_weapon.scoped_spread if zoom_level > 0 else active_weapon.base_spread
+	if not on_ground:
+		spread += active_weapon.moving_spread * 1.6
+	elif horiz_speed_hu > 60.0:
+		spread += active_weapon.moving_spread * clampf(horiz_speed_hu / 250.0, 0.0, 1.0)
+	spread += float(_spray_index) * 0.0025
+
+	var space_state: PhysicsDirectSpaceState3D = camera.get_world_3d().direct_space_state
+	var origin: Vector3 = camera.global_position
+	var forward: Vector3 = -camera.global_transform.basis.z
+	var right: Vector3 = camera.global_transform.basis.x
+	var up: Vector3 = camera.global_transform.basis.y
+
+	for _p: int in range(active_weapon.pellets):
+		var sx: float = randf_range(-spread, spread)
+		var sy: float = randf_range(-spread, spread)
+		var dir: Vector3 = (forward + right * sx + up * sy).normalized()
+		var end_pos: Vector3 = origin + dir * active_weapon.range_m
+		_fire_hitscan_ray(space_state, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+
+	# Apply recoil kick AFTER raycast resolution so first shot is exact crosshair-aligned
+	var pitch_kick: float = active_weapon.recoil_pitch_deg
+	var yaw_kick: float = randf_range(-active_weapon.recoil_yaw_deg, active_weapon.recoil_yaw_deg)
+	if not active_weapon.recoil_pattern.is_empty():
+		var idx: int = mini(_spray_index, active_weapon.recoil_pattern.size() - 1)
+		var pat: Vector2 = active_weapon.recoil_pattern[idx]
+		yaw_kick = pat.x
+		pitch_kick = pat.y
+
+	recoil_kick_requested.emit(pitch_kick, yaw_kick)
+	_spray_index += 1
+	_spray_reset_timer = 0.36
+
+	if viewmodel != null:
+		viewmodel.trigger_fire_kick(clampf(pitch_kick * 0.5, 0.4, 2.0), not silenced)
+
+	var sfx: StringName = &"shot_silenced" if silenced else active_weapon.sfx_id
+	sfx_requested.emit(sfx)
+
+	# Unscope bolt-action sniper after shot
+	if active_weapon.has_zoom and zoom_level > 0:
+		zoom_level = 0
+		fov_override_changed.emit(90.0)
+
+	_emit_weapon_hud()
+
+func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig) -> void:
+	var space_state: PhysicsDirectSpaceState3D = camera.get_world_3d().direct_space_state
+	var origin: Vector3 = camera.global_position
+	var end_pos: Vector3 = origin + (-camera.global_transform.basis.z) * active_weapon.range_m
+	_fire_hitscan_ray(space_state, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+	if viewmodel != null:
+		viewmodel.trigger_fire_kick(1.2, false)
+	sfx_requested.emit(&"knife_swing")
+
+func _fire_hitscan_ray(
+	space_state: PhysicsDirectSpaceState3D,
+	origin: Vector3,
+	end_pos: Vector3,
+	base_damage: float,
+	armor_ratio: float
+) -> void:
+	var query := PhysicsRayQueryParameters3D.create(origin, end_pos)
+	query.exclude = exclude_rids
+	query.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_HITBOX | SourceConstants.LAYER_PROPS
+	query.collide_with_areas = true
+	query.collide_with_bodies = true
+
+	var res: Dictionary = space_state.intersect_ray(query)
+	if res.is_empty():
+		return
+
+	var collider: Object = res.get("collider")
+	if collider == null:
+		return
+
+	if collider is RigidBody3D:
+		var rb := collider as RigidBody3D
+		var hit_pos: Vector3 = res["position"]
+		var impulse_dir: Vector3 = (end_pos - origin).normalized()
+		rb.apply_impulse(impulse_dir * (base_damage * 0.08), hit_pos - rb.global_position)
+	elif collider.has_method(&"receive_hitbox_shot"):
+		var hit_res: Dictionary = collider.receive_hitbox_shot(
+			base_damage,
+			armor_ratio,
+			owner_id,
+			owner_name,
+			owner_team,
+			active_weapon.weapon_id
+		)
+		if hit_res.get("hit", false):
+			var is_hs: bool = hit_res.get("headshot", false)
+			var is_kill: bool = hit_res.get("killed", false)
+			EventBus.hitmarker_triggered.emit(is_hs, is_kill)
+			sfx_requested.emit(&"headshot" if is_hs else &"hitmarker")
+
+func _throw_he_grenade(camera: Camera3D, world_root: Node3D) -> void:
+	if world_root == null:
+		return
+	var nade := HEGrenade.new()
+	nade.thrower_id = owner_id
+	nade.thrower_name = owner_name
+	nade.thrower_team = owner_team
+	var forward: Vector3 = -camera.global_transform.basis.z
+	nade.global_position = camera.global_position + forward * 0.55
+	world_root.add_child(nade)
+	nade.linear_velocity = forward * 15.5 + Vector3.UP * 3.8
+	sfx_requested.emit(&"knife_swing")
+
+func _finish_reload() -> void:
+	if active_weapon == null:
+		return
+	var st: Dictionary = ammo_state[active_weapon.weapon_id]
+	var needed: int = active_weapon.clip_size - st["clip"]
+	var take: int = mini(needed, st["reserve"])
+	st["clip"] += take
+	st["reserve"] -= take
+	_emit_weapon_hud()
+
+func _init_ammo(weapon_id: StringName) -> void:
+	var data: WeaponData = WeaponCatalog.get_weapon(weapon_id)
+	ammo_state[weapon_id] = {"clip": data.clip_size, "reserve": data.max_reserve}
+
+func _emit_weapon_hud() -> void:
+	if active_weapon == null:
+		return
+	var st: Dictionary = ammo_state.get(active_weapon.weapon_id, {"clip": 0, "reserve": 0})
+	EventBus.player_weapon_changed.emit(
+		active_weapon.weapon_id,
+		active_weapon.display_name,
+		st["clip"],
+		st["reserve"],
+		zoom_level,
+		silenced,
+		burst_mode
+	)

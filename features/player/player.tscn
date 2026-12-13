@@ -1,0 +1,39 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://features/player/player_controller.gd" id="1_player"]
+[ext_resource type="Script" path="res://features/weapons/viewmodel_rig.gd" id="2_vm"]
+[ext_resource type="Script" path="res://features/weapons/weapon_system.gd" id="3_ws"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_hull"]
+size = Vector3(0.6096, 1.3716, 0.6096)
+
+[node name="Player" type="CharacterBody3D"]
+script = ExtResource("1_player")
+
+[node name="HullShape" type="CollisionShape3D" parent="."]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6858, 0)
+shape = SubResource("BoxShape3D_hull")
+
+[node name="HeadPivot" type="Node3D" parent="."]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2192, 0)
+
+[node name="Camera3D" type="Camera3D" parent="HeadPivot"]
+unique_name_in_owner = true
+current = true
+fov = 90.0
+near = 0.05
+far = 600.0
+
+[node name="ViewmodelRig" type="Node3D" parent="HeadPivot/Camera3D"]
+unique_name_in_owner = true
+script = ExtResource("2_vm")
+
+[node name="WeaponSystem" type="Node" parent="."]
+unique_name_in_owner = true
+script = ExtResource("3_ws")
+
+[node name="AudioPlayer" type="AudioStreamPlayer" parent="."]
+unique_name_in_owner = true
+volume_db = -6.0

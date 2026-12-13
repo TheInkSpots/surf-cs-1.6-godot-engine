@@ -1,0 +1,1 @@
+<FollowUp label="Want me to add a first-person grenade viewmodel and HUD slot 5 badge?" query="Add a first-person HE grenade viewmodel with pin-pull/throw animations to ViewmodelRig.ts and wire up the Slot 5 ammo badge in HudController.ts and CombatHudOverlay.ts."/>
