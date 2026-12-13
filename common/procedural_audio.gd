@@ -2,7 +2,7 @@ class_name ProceduralAudio
 extends RefCounted
 
 ## Synthesizes lightweight 16-bit mono AudioStreamWAV sound effects on demand
-## (gunshots, silencers, knife swings, C4 beeps, hitmarkers, explosions, cash)
+## (gunshots, silencers, knife, footsteps, ladder rungs, explosions, C4, cash)
 ## with cached O(1) StringName lookup and zero external audio file requirements.
 
 const SAMPLE_RATE: int = 22050
@@ -33,11 +33,23 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 		&"c4_beep":
 			stream = _synth_tone(0.08, 3100.0, 3100.0, 0.4, false)
 		&"explosion":
-			stream = _synth_gunshot(0.65, 55.0, 1.0, 1.6)
+			stream = _synth_gunshot(0.75, 48.0, 1.0, 1.85)
 		&"cash":
 			stream = _synth_tone(0.14, 1320.0, 1760.0, 0.35, false)
 		&"checkpoint":
 			stream = _synth_tone(0.12, 880.0, 1320.0, 0.35, false)
+		&"step_concrete":
+			stream = _synth_footstep(0.075, 145.0, 0.38, 11)
+		&"step_sand":
+			stream = _synth_footstep(0.09, 115.0, 0.55, 29)
+		&"step_ladder":
+			stream = _synth_tone(0.065, 680.0, 390.0, 0.28, true)
+		&"jump_land":
+			stream = _synth_footstep(0.11, 88.0, 0.62, 47)
+		&"gravgun_grab":
+			stream = _synth_tone(0.14, 260.0, 520.0, 0.32, false)
+		&"boost_whoosh":
+			stream = _synth_tone(0.22, 220.0, 740.0, 0.35, true)
 		_:
 			stream = _synth_tone(0.06, 600.0, 400.0, 0.25, false)
 
@@ -56,8 +68,24 @@ static func _synth_gunshot(duration: float, punch_hz: float, noise_amp: float, d
 		var punch: float = sin(TAU * punch_hz * t * exp(-t * 6.0)) * 0.65
 		var noise: float = rng.randf_range(-1.0, 1.0) * noise_amp
 		var sample: float = clampf((punch + noise) * env, -1.0, 1.0)
-		var pcm: int = int(sample * 32767.0)
-		data.encode_s16(i * 2, pcm)
+		data.encode_s16(i * 2, int(sample * 32767.0))
+	return _wrap_wav(data)
+
+static func _synth_footstep(duration: float, thump_hz: float, grit_amp: float, seed_val: int) -> AudioStreamWAV:
+	var count: int = int(SAMPLE_RATE * duration)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var lp: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var env: float = exp(-t * 36.0)
+		var thump: float = sin(TAU * thump_hz * t * exp(-t * 12.0)) * 0.45
+		var raw_noise: float = rng.randf_range(-1.0, 1.0)
+		lp = lp * 0.72 + raw_noise * 0.28
+		var sample: float = clampf((thump + lp * grit_amp) * env * 0.75, -1.0, 1.0)
+		data.encode_s16(i * 2, int(sample * 32767.0))
 	return _wrap_wav(data)
 
 static func _synth_tone(duration: float, f0: float, f1: float, amp: float, add_noise: bool) -> AudioStreamWAV:
@@ -75,8 +103,7 @@ static func _synth_tone(duration: float, f0: float, f1: float, amp: float, add_n
 		var s: float = sin(phase) * env
 		if add_noise:
 			s += rng.randf_range(-0.3, 0.3) * env
-		var pcm: int = int(clampf(s, -1.0, 1.0) * 32767.0)
-		data.encode_s16(i * 2, pcm)
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
 	return _wrap_wav(data)
 
 static func _wrap_wav(data: PackedByteArray) -> AudioStreamWAV:

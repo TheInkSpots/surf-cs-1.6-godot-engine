@@ -101,26 +101,34 @@ features/
 ├── weapons/
 │   ├── weapon_data.gd               # Resource (class_name WeaponData): stats, maxspeed, economy, recoil pattern, spread, zoom
 │   ├── weapon_catalog.gd            # O(1) StringName-keyed CS 1.6 arsenal catalog (15 weapons/items)
-│   ├── weapon_system.gd             # DirectSpaceState3D hitscan, post-raycast recoil kick, 4-zone hitboxes, Kevlar/helmet, C4 plant/defuse, HE throw
+│   ├── weapon_system.gd             # DirectSpaceState3D hitscan, post-raycast recoil kick, tracers, 4-zone hitboxes, Kevlar/helmet, C4 plant/defuse, HE throw
 │   ├── viewmodel_rig.gd             # Procedural 3D PBR weapon viewmodels with bob, look sway, recoil kick, reload dip, muzzle flash
-│   └── he_grenade.gd                # Tick-fused Jolt RigidBody3D HE grenade with radial blast damage & VPhysics knockback
+│   ├── bullet_tracer.gd             # 3D bullet trajectory beam + impact spark flash
+│   ├── explosion_vfx.gd             # Multi-layered 3D fireball, smoke, dynamic light & flying debris explosion VFX
+│   └── he_grenade.gd                # Tick-fused Jolt RigidBody3D HE grenade with radial blast damage, VFX & VPhysics knockback
+├── vehicles/
+│   └── buggy_vehicle.gd             # 4-wheel raycast suspension Buggy (Hookean spring-damper, drift, [V] Chase <-> Cockpit camera toggle)
 ├── player/
 │   ├── player.tscn                  # CharacterBody3D + BoxShape3D hull + HeadPivot + Camera3D + ViewmodelRig + WeaponSystem
-│   └── player_controller.gd         # Connects SourceMovementSolver to CharacterBody3D, raw _unhandled_input yaw/pitch look, scroll bhop, GravGun PID, StrafeSync
+│   └── player_controller.gd         # Connects SourceMovementSolver to CharacterBody3D, raw _unhandled_input yaw/pitch, ladder climbing, footsteps, fixed GravGun PID + beam, vehicle driving, StrafeSync
 ├── combat/
 │   ├── game_rules_engine.gd         # 4-phase Round State Machine (INVULNERABLE_TIME -> LIVE_ROUND -> BOMB_PLANTED -> ROUND_END) & MapType defaults
 │   ├── economy_system.gd            # CS 1.6 integer-dollar economy ($800 start, $16k cap, kill/win/loss payouts, BuyZone & 25s window)
+│   ├── hitbox_zone.gd               # 4-zone segmented Area3D hitbox forwarding damage multipliers
+│   ├── ragdoll_actor.gd             # 6-body articulated Jolt ragdoll (ConeTwistJoint3D) for bot deaths & sandbox testing
 │   ├── bot_actor.tscn               # Bot CharacterBody3D with 4-zone hitbox Area3Ds, T/CT articulated mesh, overhead teammate nameplate
-│   └── bot_controller.gd            # PODBot/ZBot 5-state FSM + MapNavGraph A* routing, accuracy-scaled aim cones, raycast LOS
+│   └── bot_controller.gd            # PODBot/ZBot AI: calibrated aim cone, reaction delay, target memory, sound alertness, burst counter-strafe, unstuck crouch-jump, tracers & ragdoll death
 ├── maps/
-│   ├── map_base.gd                  # Base map Node3D: spawn markers, BuyZones, BombTarget A/B, surf triggers, NavGraph, Jolt props
-│   ├── map_builder_helpers.gd       # Static builders for brushes, 45°-52° surf ramps (ConvexPolygonShape3D), 16u stairs, triggers, Jolt props
-│   ├── surf_sandbox_01.gd           # 3-stage CS 1.6 surf course + run timer/checkpoints + fail teleporters + Jolt prop sandbox bay
-│   └── de_dust2.gd                  # CS 1.6 de_dust2 bomb defusal map (T/CT spawns, Long A, Catwalk, Mid, B Tunnels, Sites A & B, 24-node NavGraph)
+│   ├── map_base.gd                  # Base map Node3D: spawn markers, BuyZones, BombTarget A/B, surf/ladder/booster triggers, NavGraph, vehicles, ragdolls, Jolt props
+│   ├── map_builder_helpers.gd       # Static builders for brushes, 45°-52° surf ramps (ConvexPolygonShape3D), 16u stairs, ladders, buggies, triggers, Jolt props
+│   ├── surf_sandbox_04.gd           # Full feature testing lab (Bay 1 GravGun/Buoyancy, Bay 2 Ragdoll/Blast, Bay 3 4WD Buggy Track, Bay 4 Ladder Tower + Multiply Surf Booster)
+│   ├── surf_sandbox_01.gd           # 3-stage CS 1.6 surf course + multiply surf boosters + run timer/checkpoints + fail teleporters + Jolt prop bay
+│   └── de_dust2.gd                  # CS 1.6 de_dust2 bomb defusal map (T/CT spawns, Long A, Catwalk, Mid, B Tunnels, Sites A & B, sand footsteps, 24-node NavGraph)
 └── ui/
-    ├── hud.gd                       # Stateless signal-driven HUD: speedometer, strafe sync, surf timer, round bar, vitals, crosshair/scope, kill feed, scoreboard
+    ├── start_menu.gd                # Pre-game Starting Menu (map selector, team, single-player death restart, bots & Source ConVars)
+    ├── hud.gd                       # Advanced stateless HUD: Tactical Radar, Speed/HP/Armor/Ammo bars, dynamic crosshair, damage flash, vehicle cluster, kill feed, scoreboard
     ├── buy_menu.gd                  # CS 1.6 numeric VGUI Buy Menu ([B] -> 1..6)
-    └── pause_menu.gd                # [ESC] Pause menu: map selector, BotMatchConfig, physics ConVars (airaccel, maxvel, sensitivity, FOV)
+    └── pause_menu.gd                # [ESC] Pause menu: map selector, BotMatchConfig, single-player restart, physics ConVars
 ```
 
 ---

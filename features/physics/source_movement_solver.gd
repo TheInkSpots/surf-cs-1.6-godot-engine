@@ -21,6 +21,7 @@ var sv_stepsize: float = SourceConstants.SV_STEPSIZE
 var velocity_hu: Vector3 = Vector3.ZERO
 var on_ground: bool = false
 var on_surf_ramp: bool = false
+var on_ladder: bool = false
 var is_ducking: bool = false
 var ground_normal: Vector3 = Vector3.UP
 var last_surf_normal: Vector3 = Vector3.ZERO
@@ -38,6 +39,7 @@ func reset_state(initial_yaw: float = 0.0) -> void:
 	velocity_hu = Vector3.ZERO
 	on_ground = false
 	on_surf_ramp = false
+	on_ladder = false
 	is_ducking = false
 	ground_normal = Vector3.UP
 	last_surf_normal = Vector3.ZERO
@@ -416,3 +418,49 @@ func _clamp_velocity() -> void:
 
 func get_horizontal_speed_hu() -> float:
 	return Vector2(velocity_hu.x, velocity_hu.z).length()
+
+## Source func_ladder movement: bypasses gravity, climbs along 3D look pitch
+## when holding W/S, strafes laterally across rungs with A/D, and jumps off
+## cleanly along ladder_normal on Space.
+func step_ladder_movement(
+	body: CharacterBody3D,
+	yaw: float,
+	pitch: float,
+	forward_move: float,
+	side_move: float,
+	jump_just_pressed: bool,
+	ladder_normal: Vector3,
+	climb_speed_hu: float,
+	dt: float
+) -> bool:
+	on_ladder = true
+	on_ground = false
+	on_surf_ramp = false
+
+	if jump_just_pressed:
+		velocity_hu = ladder_normal.normalized() * 270.0 + Vector3.UP * 165.0
+		on_ladder = false
+		return true
+
+	var basis_vecs: Array[Vector3] = horizontal_basis_from_yaw(yaw)
+	var fwd_xz: Vector3 = basis_vecs[0]
+	var right_xz: Vector3 = basis_vecs[1]
+
+	# Project 3D view pitch onto ladder plane: looking up + W climbs up, looking down + W climbs down
+	var look_3d := Vector3(fwd_xz.x * cos(pitch), sin(pitch), fwd_xz.z * cos(pitch)).normalized()
+	var climb_vel: Vector3 = Vector3.ZERO
+	if absf(forward_move) > 0.05:
+		var vertical_sign: float = clampf(look_3d.y * 1.45, -1.0, 1.0)
+		if absf(vertical_sign) < 0.2:
+			vertical_sign = 1.0 if look_3d.dot(-ladder_normal) > -0.2 else -1.0
+		climb_vel += Vector3.UP * (forward_move * vertical_sign * climb_speed_hu)
+		# Gentle pull toward ladder plane so player stays engaged
+		climb_vel += (-ladder_normal) * (absf(forward_move) * 35.0)
+	if absf(side_move) > 0.05:
+		var tangent: Vector3 = Vector3.UP.cross(ladder_normal).normalized()
+		var side_proj: float = right_xz.dot(tangent)
+		climb_vel += tangent * (side_move * signf(side_proj if absf(side_proj) > 0.1 else 1.0) * climb_speed_hu * 0.72)
+
+	velocity_hu = climb_vel
+	_try_player_move(body, dt)
+	return false

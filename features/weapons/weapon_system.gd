@@ -10,6 +10,7 @@ signal fov_override_changed(target_fov: float)
 signal c4_planted(site: StringName, world_pos: Vector3)
 signal c4_defused()
 signal sfx_requested(sfx_id: StringName)
+signal shot_fired_world(origin: Vector3, radius_hu: float)
 
 var owner_id: int = 0
 var owner_name: String = "Player"
@@ -165,7 +166,7 @@ func step_weapons(
 		if _burst_timer <= 0.0:
 			_burst_remaining -= 1
 			_burst_timer = 0.065
-			_execute_gun_shot(camera, viewmodel, horiz_speed_hu, on_ground)
+			_execute_gun_shot(camera, world_root, viewmodel, horiz_speed_hu, on_ground)
 
 	# Handle C4 planting (Terrorist in BombTarget A/B holding fire with C4)
 	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.BOMB:
@@ -209,7 +210,7 @@ func step_weapons(
 			if st["clip"] <= 0:
 				start_reload()
 				return
-			_execute_gun_shot(camera, viewmodel, horiz_speed_hu, on_ground)
+			_execute_gun_shot(camera, world_root, viewmodel, horiz_speed_hu, on_ground)
 			if burst_mode and active_weapon.has_burst:
 				_burst_remaining = mini(2, st["clip"])
 				_burst_timer = 0.065
@@ -231,7 +232,7 @@ func step_weapons(
 
 ## Post-raycast recoil ordering invariant:
 ## Executes hitscan raycast along pre-kick aim vector BEFORE applying camera recoil kick!
-func _execute_gun_shot(camera: Camera3D, viewmodel: ViewmodelRig, horiz_speed_hu: float, on_ground: bool) -> void:
+func _execute_gun_shot(camera: Camera3D, world_root: Node3D, viewmodel: ViewmodelRig, horiz_speed_hu: float, on_ground: bool) -> void:
 	var st: Dictionary = ammo_state[active_weapon.weapon_id]
 	if st["clip"] <= 0:
 		return
@@ -249,13 +250,17 @@ func _execute_gun_shot(camera: Camera3D, viewmodel: ViewmodelRig, horiz_speed_hu
 	var forward: Vector3 = -camera.global_transform.basis.z
 	var right: Vector3 = camera.global_transform.basis.x
 	var up: Vector3 = camera.global_transform.basis.y
+	var tracer_start: Vector3 = origin + right * 0.16 - up * 0.10 + forward * 0.45
 
 	for _p: int in range(active_weapon.pellets):
 		var sx: float = randf_range(-spread, spread)
 		var sy: float = randf_range(-spread, spread)
 		var dir: Vector3 = (forward + right * sx + up * sy).normalized()
 		var end_pos: Vector3 = origin + dir * active_weapon.range_m
-		_fire_hitscan_ray(space_state, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+		_fire_hitscan_ray(space_state, world_root, origin, tracer_start, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+
+	# Notify AI sound alertness (silenced shots have shorter hearing radius)
+	shot_fired_world.emit(origin, 420.0 if silenced else 1900.0)
 
 	# Apply recoil kick AFTER raycast resolution so first shot is exact crosshair-aligned
 	var pitch_kick: float = active_weapon.recoil_pitch_deg
@@ -287,14 +292,16 @@ func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig) -> void:
 	var space_state: PhysicsDirectSpaceState3D = camera.get_world_3d().direct_space_state
 	var origin: Vector3 = camera.global_position
 	var end_pos: Vector3 = origin + (-camera.global_transform.basis.z) * active_weapon.range_m
-	_fire_hitscan_ray(space_state, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+	_fire_hitscan_ray(space_state, null, origin, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
 	if viewmodel != null:
 		viewmodel.trigger_fire_kick(1.2, false)
 	sfx_requested.emit(&"knife_swing")
 
 func _fire_hitscan_ray(
 	space_state: PhysicsDirectSpaceState3D,
+	world_root: Node3D,
 	origin: Vector3,
+	tracer_start: Vector3,
 	end_pos: Vector3,
 	base_damage: float,
 	armor_ratio: float
@@ -306,6 +313,11 @@ func _fire_hitscan_ray(
 	query.collide_with_bodies = true
 
 	var res: Dictionary = space_state.intersect_ray(query)
+	var hit_point: Vector3 = res.get("position", end_pos)
+	var hit_normal: Vector3 = res.get("normal", Vector3.ZERO)
+	if world_root != null:
+		BulletTracer.spawn(world_root, tracer_start, hit_point, Color(1.0, 0.90, 0.45), hit_normal)
+
 	if res.is_empty():
 		return
 

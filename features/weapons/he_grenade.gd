@@ -65,9 +65,10 @@ func _detonate() -> void:
 				&"hegrenade"
 			)
 
-	# Spawn brief audio + flash burst at world parent
+	# Spawn 3D fireball/smoke/debris VFX + audio burst at world parent
 	var parent_node: Node = get_parent()
-	if parent_node != null:
+	if parent_node != null and parent_node is Node3D:
+		ExplosionVFX.spawn(parent_node as Node3D, global_position, 1.0)
 		var sfx := AudioStreamPlayer3D.new()
 		sfx.stream = ProceduralAudio.get_sfx(&"explosion")
 		sfx.global_position = global_position

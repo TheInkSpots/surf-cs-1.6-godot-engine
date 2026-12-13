@@ -242,6 +242,66 @@ static func add_prop_barrel(map: MapBase, pos_m: Vector3) -> RigidBody3D:
 	map.dynamic_props.append({"body": rb, "spawn": pos_m, "half_h": 0.48})
 	return rb
 
+static func add_ladder(
+	map: MapBase,
+	bottom_center: Vector3,
+	height_m: float,
+	width_m: float,
+	normal_xz: Vector3,
+	climb_speed_hu: float = 210.0
+) -> void:
+	var n: Vector3 = Vector3(normal_xz.x, 0.0, normal_xz.z).normalized()
+	var right: Vector3 = Vector3.UP.cross(n).normalized()
+	var rail_mat := StandardMaterial3D.new()
+	rail_mat.albedo_color = Color(0.85, 0.65, 0.16)
+	rail_mat.metallic = 0.55
+	rail_mat.roughness = 0.4
+
+	# Left & Right side rails
+	for side: float in [-0.5, 0.5]:
+		var rail := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.06, height_m, 0.06)
+		bm.material = rail_mat
+		rail.mesh = bm
+		rail.position = bottom_center + right * (side * width_m) + n * 0.06 + Vector3(0.0, height_m * 0.5, 0.0)
+		map.add_child(rail)
+
+	# Horizontal rungs every 0.36m
+	var rung_count: int = maxi(2, int(height_m / 0.36))
+	var yaw: float = atan2(-n.x, -n.z)
+	for i: int in range(rung_count):
+		var y: float = 0.25 + float(i) * (height_m - 0.35) / float(maxi(rung_count - 1, 1))
+		var rung := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(width_m, 0.045, 0.045)
+		bm.material = rail_mat
+		rung.mesh = bm
+		rung.position = bottom_center + n * 0.06 + Vector3(0.0, y, 0.0)
+		rung.rotation.y = yaw
+		map.add_child(rung)
+
+	# Swept ladder trigger volume standing slightly proud of the wall
+	var trig_center: Vector3 = bottom_center + n * 0.32 + Vector3(0.0, height_m * 0.5, 0.0)
+	var span_x: float = absf(right.x) * width_m + absf(n.x) * 0.72
+	var span_z: float = absf(right.z) * width_m + absf(n.z) * 0.72
+	add_trigger_volume(
+		map,
+		&"ladder",
+		trig_center,
+		Vector3(maxf(span_x, 0.72), height_m + 0.3, maxf(span_z, 0.72)),
+		{"normal": n, "climb_speed": climb_speed_hu}
+	)
+
+static func add_buggy(map: MapBase, pos_m: Vector3, yaw: float = 0.0) -> BuggyVehicle:
+	var buggy := BuggyVehicle.new()
+	buggy.spawn_pos = pos_m
+	buggy.spawn_yaw = yaw
+	map.add_child(buggy)
+	buggy.reset_to_spawn()
+	map.vehicles.append(buggy)
+	return buggy
+
 static func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
 	st.add_vertex(a)
 	st.add_vertex(b)

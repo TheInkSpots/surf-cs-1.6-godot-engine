@@ -3,9 +3,12 @@ extends CharacterBody3D
 
 ## First-person CS 1.6 Player Controller driven by SourceMovementSolver (100 Hz)
 ## with raw _unhandled_input mouse look (yaw/pitch floats), scroll-wheel bhop,
-## WeaponSystem, ViewmodelRig, Velocity-PID Gravity Gun, and StrafeSync telemetry.
+## WeaponSystem, ViewmodelRig, fixed Velocity-PID Gravity Gun with beam,
+## Ladder physics, Footstep audio, Vehicle driving & camera view toggle, and StrafeSync.
 
 signal checkpoint_respawn_requested()
+signal interact_requested()
+signal damage_taken_flash()
 
 @onready var collision_shape: CollisionShape3D = %HullShape
 @onready var head_pivot: Node3D = %HeadPivot
@@ -13,6 +16,10 @@ signal checkpoint_respawn_requested()
 @onready var viewmodel: ViewmodelRig = %ViewmodelRig
 @onready var weapon_system: WeaponSystem = %WeaponSystem
 @onready var audio_player: AudioStreamPlayer = %AudioPlayer
+
+var _step_audio: AudioStreamPlayer
+var _grav_beam: MeshInstance3D
+var _grav_beam_mat: StandardMaterial3D
 
 var actor_id: int = 0
 var display_name: String = "Player"
@@ -45,9 +52,26 @@ var is_c4_planted_ref: bool = false
 var planted_c4_pos_ref: Vector3 = Vector3.ZERO
 var spawn_protected_ref: bool = false
 var buy_time_left_ref: float = 25.0
+var footstep_sfx_id: StringName = &"step_concrete"
 
-# --- Gravity Gun PID Carry State ---
+# --- Ladder Context (populated by main.gd swept triggers) ---
+var in_ladder_volume: bool = false
+var active_ladder_normal: Vector3 = Vector3.FORWARD
+var active_ladder_speed: float = 200.0
+var _ladder_jump_cooldown: float = 0.0
+
+# --- Vehicle Driving State ---
+var active_vehicle: BuggyVehicle = null
+
+# --- Gravity Gun Carry State (Fixed: masked hull collision + wall-aware hold + smooth vel tracking) ---
 var _held_prop: RigidBody3D = null
+var _held_prop_saved_mask: int = 0
+var _held_prop_saved_grav: float = 1.0
+
+# --- Footstep & Landing Telemetry ---
+var _step_dist_accum_m: float = 0.0
+var _was_on_ground: bool = false
+var _prev_vel_y_hu: float = 0.0
 
 # --- Strafe Sync Telemetry ---
 var _strafe_good_ticks: int = 0
@@ -59,7 +83,6 @@ func _ready() -> void:
 	collision_layer = SourceConstants.LAYER_PLAYER_HULL
 	collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PLAYER_HULL
 
-	# Duplicate BoxShape3D so resizing duck hull never mutates shared resource
 	var box := BoxShape3D.new()
 	var w_m: float = SourceConstants.hu_to_m(SourceConstants.HULL_WIDTH_HU)
 	var h_m: float = SourceConstants.hu_to_m(SourceConstants.HULL_STAND_HEIGHT_HU)
@@ -71,6 +94,27 @@ func _ready() -> void:
 	camera.fov = base_fov
 	camera.near = 0.05
 	camera.far = 600.0
+
+	_step_audio = AudioStreamPlayer.new()
+	_step_audio.volume_db = -9.0
+	add_child(_step_audio)
+
+	# Gravity Gun energy beam visual
+	_grav_beam = MeshInstance3D.new()
+	_grav_beam_mat = StandardMaterial3D.new()
+	_grav_beam_mat.albedo_color = Color(1.0, 0.58, 0.15, 0.78)
+	_grav_beam_mat.emission_enabled = true
+	_grav_beam_mat.emission = Color(1.0, 0.52, 0.10)
+	_grav_beam_mat.emission_energy_multiplier = 3.2
+	_grav_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_grav_beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.032, 0.032, 1.0)
+	bm.material = _grav_beam_mat
+	_grav_beam.mesh = bm
+	_grav_beam.visible = false
+	_grav_beam.top_level = true
+	add_child(_grav_beam)
 
 	weapon_system.owner_id = actor_id
 	weapon_system.owner_name = display_name
@@ -86,12 +130,43 @@ func set_input_locked(locked: bool) -> void:
 	if locked:
 		_release_held_prop()
 
+func enter_vehicle(vehicle: BuggyVehicle) -> void:
+	if vehicle == null:
+		return
+	_release_held_prop()
+	active_vehicle = vehicle
+	active_vehicle.set_occupied(true)
+	camera.current = false
+	viewmodel.visible = false
+	collision_layer = 0
+	collision_mask = 0
+	EventBus.toast_requested.emit("Driving Buggy — [WASD] Drive  [Space] Drift  [V] Switch Camera  [E] Exit", Color(1.0, 0.85, 0.3))
+
+func exit_vehicle() -> void:
+	if active_vehicle == null:
+		return
+	var exit_pos: Vector3 = active_vehicle.get_exit_position()
+	active_vehicle.set_occupied(false)
+	active_vehicle = null
+	global_position = exit_pos
+	solver.velocity_hu = Vector3.ZERO
+	collision_layer = SourceConstants.LAYER_PLAYER_HULL
+	collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PLAYER_HULL
+	camera.current = true
+	viewmodel.visible = true
+	_sync_viewmodel()
+
 func spawn_at(pos: Vector3, start_yaw: float, new_team: int, give_c4: bool, reset_health: bool = true) -> void:
+	if active_vehicle != null:
+		exit_vehicle()
 	team = new_team
 	global_position = pos
 	yaw = start_yaw
 	pitch = 0.0
 	_last_yaw_for_sync = start_yaw
+	_step_dist_accum_m = 0.0
+	_was_on_ground = false
+	_ladder_jump_cooldown = 0.0
 	solver.reset_state(start_yaw)
 	_release_held_prop()
 
@@ -99,7 +174,6 @@ func spawn_at(pos: Vector3, start_yaw: float, new_team: int, give_c4: bool, rese
 		is_alive = true
 		health = 100
 
-	# Restore standing hull
 	var box := collision_shape.shape as BoxShape3D
 	if box != null:
 		var h_m: float = SourceConstants.hu_to_m(SourceConstants.HULL_STAND_HEIGHT_HU)
@@ -115,12 +189,26 @@ func spawn_at(pos: Vector3, start_yaw: float, new_team: int, give_c4: bool, rese
 	elif not give_c4:
 		weapon_system.slots.erase(WeaponData.Slot.BOMB)
 
+	camera.current = true
 	_apply_camera_rotation()
 	_sync_viewmodel()
 	emit_vitals()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _input_locked or not is_alive:
+		return
+
+	if active_vehicle != null:
+		if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			active_vehicle.add_mouse_orbit((event as InputEventMouseMotion).relative.x)
+		elif event is InputEventKey:
+			var ke_v := event as InputEventKey
+			if ke_v.pressed and not ke_v.echo:
+				if ke_v.physical_keycode == KEY_E:
+					exit_vehicle()
+				elif ke_v.physical_keycode == KEY_V or ke_v.physical_keycode == KEY_C:
+					var mode_name: String = active_vehicle.toggle_camera_view()
+					EventBus.toast_requested.emit("Vehicle Camera: %s" % mode_name, Color(0.4, 0.92, 1.0))
 		return
 
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -164,12 +252,19 @@ func _unhandled_input(event: InputEvent) -> void:
 					_equip_slot(WeaponData.Slot.BOMB)
 				KEY_R:
 					weapon_system.start_reload()
+				KEY_E:
+					interact_requested.emit()
 				KEY_B:
 					if ke.shift_pressed:
 						checkpoint_respawn_requested.emit()
 
 func _physics_process(delta: float) -> void:
 	if not is_alive:
+		return
+
+	if active_vehicle != null:
+		global_position = active_vehicle.global_position
+		_grav_beam.visible = false
 		return
 
 	var forward_move: float = 0.0
@@ -192,31 +287,55 @@ func _physics_process(delta: float) -> void:
 		use_held = Input.is_action_pressed(&"use_action")
 
 	_scroll_jump_queued = false
+	if _ladder_jump_cooldown > 0.0:
+		_ladder_jump_cooldown = maxf(_ladder_jump_cooldown - delta, 0.0)
 
-	# 1. Step Source + Rapier hybrid CGameMovement solver
-	solver.step_movement(
-		self,
-		collision_shape,
-		yaw,
-		forward_move,
-		side_move,
-		weapon_system.get_max_speed_hu(),
-		jump_pressed,
-		jump_just,
-		duck_held,
-		walk_held,
-		delta
-	)
+	var pre_pos: Vector3 = global_position
+	_prev_vel_y_hu = solver.velocity_hu.y
 
-	# 2. Smooth eye height transition between standing (64u) and ducking (46u)
+	# 1. Ladder Physics vs Standard Source + Rapier CGameMovement
+	if in_ladder_volume and _ladder_jump_cooldown <= 0.0:
+		var jumped_off: bool = solver.step_ladder_movement(
+			self,
+			yaw,
+			pitch,
+			forward_move,
+			side_move,
+			jump_just,
+			active_ladder_normal,
+			active_ladder_speed,
+			delta
+		)
+		if jumped_off:
+			_ladder_jump_cooldown = 0.30
+	else:
+		solver.on_ladder = false
+		solver.step_movement(
+			self,
+			collision_shape,
+			yaw,
+			forward_move,
+			side_move,
+			weapon_system.get_max_speed_hu(),
+			jump_pressed,
+			jump_just,
+			duck_held,
+			walk_held,
+			delta
+		)
+
+	# 2. Player Footstep, Ladder Rung & Landing Audio
+	_step_footstep_audio(pre_pos, walk_held)
+
+	# 3. Smooth eye height transition between standing (64u) and ducking (46u)
 	var target_eye_hu: float = SourceConstants.EYE_DUCK_HEIGHT_HU if solver.is_ducking else SourceConstants.EYE_STAND_HEIGHT_HU
 	var target_eye_m: float = SourceConstants.hu_to_m(target_eye_hu)
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_eye_m, minf(delta * 18.0, 1.0))
 
-	# 3. Step Gravity Gun Velocity-PID hold if active
-	_step_gravgun_hold()
+	# 4. Step Fixed Gravity Gun Carry & Energy Beam
+	_step_gravgun_hold(delta)
 
-	# 4. Step WeaponSystem hitscan / recoil / C4 / HE grenade
+	# 5. Step WeaponSystem hitscan / recoil / C4 / HE grenade
 	weapon_system.step_weapons(
 		delta,
 		camera,
@@ -235,10 +354,10 @@ func _physics_process(delta: float) -> void:
 	)
 	_fire_just_pressed = false
 
-	# 5. Update rolling air-strafe sync metric
+	# 6. Update rolling air-strafe sync metric
 	_update_strafe_sync(side_move)
 
-	# 6. Smooth camera FOV & viewmodel bob/sway
+	# 7. Smooth camera FOV & viewmodel bob/sway
 	camera.fov = lerpf(camera.fov, _target_fov, minf(delta * 18.0, 1.0))
 	viewmodel.update_visuals(
 		delta,
@@ -252,6 +371,32 @@ func _physics_process(delta: float) -> void:
 	if _hud_sync_accum >= 0.05:
 		_hud_sync_accum = 0.0
 		emit_vitals()
+
+func _step_footstep_audio(pre_pos: Vector3, walk_held: bool) -> void:
+	# Landing impact sound
+	if solver.on_ground and not _was_on_ground and _prev_vel_y_hu < -220.0:
+		_play_step_sfx(&"jump_land", randf_range(0.90, 1.06))
+		_step_dist_accum_m = 0.0
+	_was_on_ground = solver.on_ground
+
+	var moved_m: float = global_position.distance_to(pre_pos)
+	if solver.on_ladder:
+		_step_dist_accum_m += moved_m
+		if _step_dist_accum_m >= 0.65:
+			_step_dist_accum_m = 0.0
+			_play_step_sfx(&"step_ladder", randf_range(0.92, 1.12))
+	elif solver.on_ground and not solver.is_ducking and not walk_held and solver.get_horizontal_speed_hu() > 135.0:
+		_step_dist_accum_m += moved_m
+		if _step_dist_accum_m >= 1.55:
+			_step_dist_accum_m = 0.0
+			_play_step_sfx(footstep_sfx_id, randf_range(0.90, 1.10))
+
+func _play_step_sfx(sfx_id: StringName, pitch_sc: float) -> void:
+	if _step_audio == null:
+		return
+	_step_audio.stream = ProceduralAudio.get_sfx(sfx_id)
+	_step_audio.pitch_scale = pitch_sc
+	_step_audio.play()
 
 func apply_hit_damage(
 	base_damage: float,
@@ -278,11 +423,14 @@ func apply_hit_damage(
 		dmg = new_dmg
 
 	health = maxi(health - int(round(dmg)), 0)
+	damage_taken_flash.emit()
 	var killed: bool = health <= 0
 	if killed:
 		is_alive = false
 		deaths += 1
 		_release_held_prop()
+		if active_vehicle != null:
+			exit_vehicle()
 		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, weapon_id, is_hs)
 	emit_vitals()
 	return {"hit": true, "headshot": is_hs, "killed": killed}
@@ -350,60 +498,111 @@ func _gravgun_toggle_hold() -> void:
 		return
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	var origin: Vector3 = camera.global_position
-	var end_pos: Vector3 = origin + (-camera.global_transform.basis.z) * 10.0
+	var end_pos: Vector3 = origin + (-camera.global_transform.basis.z) * 11.0
 	var q := PhysicsRayQueryParameters3D.create(origin, end_pos)
 	q.collision_mask = SourceConstants.LAYER_PROPS
 	var res: Dictionary = space.intersect_ray(q)
 	if not res.is_empty() and res["collider"] is RigidBody3D:
-		_held_prop = res["collider"] as RigidBody3D
-		_held_prop.gravity_scale = 0.0
+		var rb := res["collider"] as RigidBody3D
+		if rb is BuggyVehicle:
+			return
+		_held_prop = rb
+		_held_prop_saved_mask = rb.collision_mask
+		_held_prop_saved_grav = rb.gravity_scale
+		# Mask out player hull while held so prop never fights or launches the player
+		rb.collision_mask = rb.collision_mask & (~SourceConstants.LAYER_PLAYER_HULL)
+		rb.gravity_scale = 0.0
+		rb.sleeping = false
+		play_sfx(&"gravgun_grab")
 
 func _gravgun_punt() -> void:
 	var forward: Vector3 = -camera.global_transform.basis.z
 	if _held_prop != null:
 		var prop: RigidBody3D = _held_prop
 		_release_held_prop()
-		prop.apply_central_impulse(forward * 22.0 + Vector3.UP * 3.5)
+		prop.linear_velocity = forward * 22.0 + Vector3.UP * 3.8
 		play_sfx(&"shot_shotgun")
 		return
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	var origin: Vector3 = camera.global_position
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 8.0)
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + forward * 9.0)
 	q.collision_mask = SourceConstants.LAYER_PROPS
 	var res: Dictionary = space.intersect_ray(q)
 	if not res.is_empty() and res["collider"] is RigidBody3D:
-		(res["collider"] as RigidBody3D).apply_central_impulse(forward * 20.0 + Vector3.UP * 3.0)
+		var rb := res["collider"] as RigidBody3D
+		rb.apply_central_impulse(forward * clampf(rb.mass * 14.0, 120.0, 900.0) + Vector3.UP * 45.0)
 		play_sfx(&"shot_shotgun")
 
-func _step_gravgun_hold() -> void:
+func _step_gravgun_hold(_delta: float) -> void:
 	if _held_prop == null or not is_instance_valid(_held_prop):
 		_held_prop = null
+		_grav_beam.visible = false
 		return
-	var target_pos: Vector3 = camera.global_position + (-camera.global_transform.basis.z) * 2.4
+
+	# Wall-aware hold point: stop smoothly before static world geometry
+	var origin: Vector3 = camera.global_position
+	var fwd: Vector3 = -camera.global_transform.basis.z
+	var desired_dist: float = 2.5
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + fwd * (desired_dist + 0.55))
+	q.collision_mask = SourceConstants.LAYER_WORLD
+	var wall_res: Dictionary = space.intersect_ray(q)
+	if not wall_res.is_empty():
+		desired_dist = maxf(1.15, origin.distance_to(wall_res["position"]) - 0.55)
+
+	var target_pos: Vector3 = origin + fwd * desired_dist
+	if target_pos.distance_to(_held_prop.global_position) > 9.5:
+		_release_held_prop()
+		return
+
 	_held_prop.linear_velocity = VPhysicsHelpers.compute_pid_hold_velocity(
 		_held_prop.global_position,
 		target_pos,
 		_held_prop.linear_velocity,
-		18.0,
-		2.8,
-		18.0
+		13.5,
+		0.42,
+		16.0
 	)
-	_held_prop.angular_velocity *= 0.85
+	# Smoothly damp spin and gently align upright toward camera yaw
+	var target_basis := Basis(Vector3.UP, yaw)
+	var rot_diff: Quaternion = target_basis.get_rotation_quaternion() * _held_prop.global_transform.basis.get_rotation_quaternion().inverse()
+	var axis: Vector3 = rot_diff.get_axis()
+	var angle: float = rot_diff.get_angle()
+	if angle > PI:
+		angle -= TAU
+	if axis.is_finite() and absf(angle) > 0.02:
+		_held_prop.angular_velocity = _held_prop.angular_velocity.lerp(axis * clampf(angle * 6.0, -5.0, 5.0), 0.35)
+	else:
+		_held_prop.angular_velocity *= 0.72
+
+	# Update Gravity Gun beam mesh
+	var beam_start: Vector3 = origin + camera.global_transform.basis.x * 0.22 - camera.global_transform.basis.y * 0.16 + fwd * 0.45
+	var beam_end: Vector3 = _held_prop.global_position
+	var b_len: float = beam_start.distance_to(beam_end)
+	if b_len > 0.05:
+		_grav_beam.visible = true
+		_grav_beam.global_position = (beam_start + beam_end) * 0.5
+		var b_dir: Vector3 = (beam_end - beam_start) / b_len
+		var up_ref: Vector3 = Vector3.UP if absf(b_dir.dot(Vector3.UP)) < 0.98 else Vector3.RIGHT
+		_grav_beam.look_at(beam_end, up_ref)
+		_grav_beam.scale = Vector3(1.0, 1.0, b_len)
 
 func _release_held_prop() -> void:
 	if _held_prop != null and is_instance_valid(_held_prop):
-		_held_prop.gravity_scale = 1.0
+		_held_prop.collision_mask = _held_prop_saved_mask
+		_held_prop.gravity_scale = _held_prop_saved_grav
 	_held_prop = null
+	if _grav_beam != null:
+		_grav_beam.visible = false
 
 func _update_strafe_sync(side_move: float) -> void:
 	var dyaw: float = wrapf(yaw - _last_yaw_for_sync, -PI, PI)
 	_last_yaw_for_sync = yaw
-	if solver.on_ground:
+	if solver.on_ground or solver.on_ladder:
 		_strafe_good_ticks = 0
 		_strafe_total_ticks = 0
 		return
 	if absf(dyaw) > 0.0004 and absf(side_move) > 0.1:
 		_strafe_total_ticks = mini(_strafe_total_ticks + 1, 200)
-		# Turning left (dyaw > 0) matches A (side_move < 0); turning right (dyaw < 0) matches D (side_move > 0)
 		if (dyaw > 0.0 and side_move < 0.0) or (dyaw < 0.0 and side_move > 0.0):
 			_strafe_good_ticks = mini(_strafe_good_ticks + 1, _strafe_total_ticks)

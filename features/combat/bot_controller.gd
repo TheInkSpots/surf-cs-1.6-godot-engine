@@ -1,18 +1,20 @@
 class_name BotController
 extends CharacterBody3D
 
-## PODBot / ZBot-style CS 1.6 AI Actor with:
-## - 4-zone segmented HitboxZone Area3Ds (Head 4x, Chest 1x, Stomach 1.25x, Legs 0.75x)
-## - Articulated procedural T/CT visual rig with hit-flash & green teammate nameplate
-## - 5-state FSM (PATROL, ADVANCE_SITE, ENGAGE, PLANT_DEFUSE, RETREAT)
-## - A* waypoint routing over map NavGraph + accuracy-scaled direct_space_state shooting
+## PODBot / ZBot-style CS 1.6 AI Actor (ported from reference BotController.ts):
+## - Calibrated non-linear aim cone (0-100%) + periodic aim jitter + reaction delay
+## - Smooth angular approach (no instant 180-deg snapping)
+## - Target memory (pursues lastKnownTargetPos) + Sound alertness (hears gunshots)
+## - Burst-fire counter-strafing, range-aware spacing, obstacle unstuck crouch-jump
+## - Visible bullet tracers + articulated RagdollActor handoff on death
+
+signal died_spawn_ragdoll(world_pos: Vector3, yaw: float, team_color: Color, vel_m: Vector3, impulse: Vector3)
 
 enum BotState {
 	PATROL = 0,
 	ADVANCE_SITE = 1,
 	ENGAGE = 2,
-	PLANT_DEFUSE = 3,
-	RETREAT = 4,
+	INVESTIGATE = 3,
 }
 
 var actor_id: int = 1
@@ -25,18 +27,39 @@ var has_helmet: bool = true
 var cash: int = EconomySystem.START_CASH
 var kills: int = 0
 var deaths: int = 0
-var accuracy: float = 0.55 ## 0.0..1.0 scaled aim cone
+var accuracy: float = 0.55
 var weapon_id: StringName = &"m4a1"
 var spawn_protected_ref: bool = false
+var world_root: Node3D = null
 
 var _state: int = BotState.ADVANCE_SITE
 var _solver: SourceMovementSolver = SourceMovementSolver.new()
 var _yaw: float = 0.0
+var _pitch: float = 0.0
 var _path: Array[Vector3] = []
 var _path_index: int = 0
-var _fire_cooldown: float = 0.0
+
+# --- Smart Brain State ---
+var _tick: int = 0
+var _target_id: int = -1
+var _next_fire_tick: int = 0
+var _burst_shots_left: int = 0
+var _aim_variance: float = 1.0
+var _aim_err_yaw: float = 0.0
+var _aim_err_pitch: float = 0.0
+var _next_aim_jitter_tick: int = 0
+var _strafe_dir: float = 1.0
+var _next_strafe_tick: int = 0
+var _last_known_pos: Vector3 = Vector3.ZERO
+var _last_saw_tick: int = -9999
+var _heard_pos: Vector3 = Vector3.ZERO
+var _heard_until_tick: int = -9999
+var _last_check_tick: int = 0
+var _last_check_pos: Vector3 = Vector3.ZERO
+var _stuck_ticks: int = 0
 var _think_timer: float = 0.0
 var _hit_flash_timer: float = 0.0
+var _last_hit_impulse: Vector3 = Vector3.ZERO
 
 var _hull_shape: CollisionShape3D
 var _visual_root: Node3D
@@ -66,17 +89,31 @@ func setup_bot(id: int, bot_name: String, new_team: int, bot_accuracy: float, pl
 	display_name = bot_name
 	team = new_team
 	accuracy = clampf(bot_accuracy, 0.05, 1.0)
-	weapon_id = &"ak47" if team == SourceConstants.Team.TERRORIST else &"m4a1"
+	_aim_variance = randf_range(0.88, 1.12)
+	if team == SourceConstants.Team.TERRORIST:
+		weapon_id = &"awp" if (id % 5 == 0) else (&"ak47" if id % 2 == 0 else &"mp5")
+	else:
+		weapon_id = &"awp" if (id % 5 == 1) else (&"m4a1" if id % 2 == 0 else &"famas")
 	_base_color = Color(0.76, 0.32, 0.22) if team == SourceConstants.Team.TERRORIST else Color(0.22, 0.42, 0.78)
 	if _body_mat != null:
 		_body_mat.albedo_color = _base_color
 	if _nameplate != null:
 		_nameplate.text = display_name
 		_nameplate.visible = (team == player_team)
+	_roll_aim_error()
+
+func notify_sound_event(origin: Vector3, radius_hu: float, source_team: int) -> void:
+	if not is_alive or source_team == team:
+		return
+	var dist_hu: float = SourceConstants.m_to_hu(global_position.distance_to(origin))
+	if dist_hu <= radius_hu:
+		_heard_pos = origin
+		_heard_until_tick = _tick + 320
 
 func respawn_at(pos: Vector3, start_yaw: float) -> void:
 	global_position = pos
 	_yaw = start_yaw
+	_pitch = 0.0
 	is_alive = true
 	health = 100
 	armor = 100
@@ -84,6 +121,13 @@ func respawn_at(pos: Vector3, start_yaw: float) -> void:
 	_state = BotState.ADVANCE_SITE
 	_path.clear()
 	_path_index = 0
+	_target_id = -1
+	_burst_shots_left = 0
+	_last_saw_tick = -9999
+	_heard_until_tick = -9999
+	_stuck_ticks = 0
+	_last_check_pos = pos
+	_last_check_tick = _tick
 	_solver.reset_state(start_yaw)
 	visible = true
 	collision_layer = SourceConstants.LAYER_PLAYER_HULL
@@ -95,45 +139,125 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 	if not is_alive:
 		return
 
+	_tick += 1
 	if _hit_flash_timer > 0.0:
 		_hit_flash_timer -= dt
 		if _hit_flash_timer <= 0.0 and _body_mat != null:
 			_body_mat.emission_enabled = false
 
-	_fire_cooldown = maxf(_fire_cooldown - dt, 0.0)
 	_think_timer -= dt
 
-	var target: Node3D = _find_visible_enemy(enemies)
+	var target: Node3D = _find_best_visible_enemy(enemies)
 	var forward_move: float = 0.0
 	var side_move: float = 0.0
+	var want_jump: bool = false
+	var want_duck: bool = false
+	var desired_yaw: float = _yaw
+	var desired_pitch: float = 0.0
 
 	if target != null:
 		_state = BotState.ENGAGE
-		var to_target: Vector3 = target.global_position - global_position
-		var dist: float = to_target.length()
-		_yaw = atan2(-to_target.x, -to_target.z)
-		if dist > 10.0:
-			forward_move = 0.85
-		elif dist < 5.0:
-			forward_move = -0.5
-		side_move = sin(Time.get_ticks_msec() * 0.004 + float(actor_id)) * 0.65
-		if _fire_cooldown <= 0.0 and not spawn_protected_ref:
-			_fire_at_target(target)
+		var tid: int = int(target.get("actor_id"))
+		if _target_id != tid:
+			_target_id = tid
+			_burst_shots_left = 0
+			_next_fire_tick = maxi(_next_fire_tick, _tick + _get_reaction_ticks())
+			_roll_aim_error()
+			_next_aim_jitter_tick = _tick + 24
+		elif _tick >= _next_aim_jitter_tick:
+			_roll_aim_error()
+			_next_aim_jitter_tick = _tick + 20 + int((1.0 - accuracy) * 24.0)
+
+		var aim_h: float = lerpf(0.95, 1.24, accuracy)
+		var aim_pos: Vector3 = target.global_position + Vector3(0.0, aim_h, 0.0)
+		_last_known_pos = target.global_position
+		_last_saw_tick = _tick
+
+		var eye: Vector3 = global_position + Vector3(0.0, 1.22, 0.0)
+		var to_t: Vector3 = aim_pos - eye
+		var horiz_d: float = maxf(0.1, Vector2(to_t.x, to_t.z).length())
+		var dist: float = to_t.length()
+
+		desired_yaw = wrapf(atan2(-to_t.x, -to_t.z) + _aim_err_yaw, -PI, PI)
+		desired_pitch = clampf(atan2(to_t.y, horiz_d) + _aim_err_pitch, -1.2, 1.2)
+
+		if _tick >= _next_strafe_tick:
+			var choices: Array[float] = [-1.0, 1.0, -1.0, 1.0, 0.0]
+			_strafe_dir = choices[(actor_id + (_tick / 35)) % choices.size()]
+			_next_strafe_tick = _tick + 32 + ((actor_id * 11) % 38)
+
+		# Tactical spacing + counter-strafe pause during burst
+		if dist > 12.0:
+			forward_move = 0.92
+			side_move = _strafe_dir * 0.55
+		elif dist < 3.6:
+			forward_move = -0.55
+			side_move = _strafe_dir * 0.78
+		else:
+			if _burst_shots_left > 0:
+				forward_move = 0.0
+				side_move = _strafe_dir * 0.18
+				want_duck = accuracy > 0.55 and dist > 7.5
+			else:
+				forward_move = 0.25
+				side_move = _strafe_dir * 0.80
 	else:
-		_state = BotState.ADVANCE_SITE
+		_target_id = -1
+		_burst_shots_left = 0
+
+		# Pursue last known enemy position or heard gunshot before falling back to objective
+		var goal: Vector3 = objective_pos
+		if _tick - _last_saw_tick < 450 and global_position.distance_to(_last_known_pos) > 1.4:
+			_state = BotState.INVESTIGATE
+			goal = _last_known_pos
+		elif _tick < _heard_until_tick and global_position.distance_to(_heard_pos) > 2.0:
+			_state = BotState.INVESTIGATE
+			goal = _heard_pos
+		else:
+			_state = BotState.ADVANCE_SITE
+
 		if _think_timer <= 0.0 or _path_index >= _path.size():
-			_think_timer = 1.4 + randf() * 0.6
-			_path = _compute_astar_path(nav_graph, global_position, objective_pos)
+			_think_timer = 1.1 + randf() * 0.5
+			_path = _compute_astar_path(nav_graph, global_position, goal)
 			_path_index = 0
 
 		if _path_index < _path.size():
 			var wp: Vector3 = _path[_path_index]
 			var to_wp := Vector3(wp.x - global_position.x, 0.0, wp.z - global_position.z)
-			if to_wp.length() < 1.2:
+			if to_wp.length() < 1.25:
 				_path_index += 1
 			else:
-				_yaw = atan2(-to_wp.x, -to_wp.z)
+				desired_yaw = atan2(-to_wp.x, -to_wp.z)
 				forward_move = 1.0
+
+	# Obstacle & ledge unstuck recovery (crouch-jump + lateral sidestep)
+	if _tick - _last_check_tick >= 24:
+		var moved: float = Vector2(global_position.x - _last_check_pos.x, global_position.z - _last_check_pos.z).length()
+		if absf(forward_move) > 0.2 and moved < 0.35:
+			_stuck_ticks += 24
+			_strafe_dir = -1.0 if _strafe_dir >= 0.0 else 1.0
+			_path.clear()
+		else:
+			_stuck_ticks = 0
+		_last_check_tick = _tick
+		_last_check_pos = global_position
+
+	if _stuck_ticks >= 24:
+		want_jump = true
+		want_duck = true
+		side_move = _strafe_dir * 0.9
+
+	# Smooth angular rotation scaled by bot skill
+	var turn_rate: float = (0.045 + accuracy * 0.155) if target != null else (0.065 + accuracy * 0.05)
+	_yaw = _approach_angle(_yaw, desired_yaw, turn_rate)
+	_pitch = lerpf(_pitch, desired_pitch, minf(1.0, 0.14 + accuracy * 0.32))
+
+	# Fire once reaction delay elapsed and enemy is inside engagement cone
+	if target != null and _tick >= _next_fire_tick and not spawn_protected_ref:
+		var yaw_err: float = absf(wrapf(desired_yaw - _yaw, -PI, PI))
+		var max_cone: float = 0.28 - accuracy * 0.14
+		if yaw_err <= max_cone:
+			_fire_at_target()
 
 	var wdata: WeaponData = WeaponCatalog.get_weapon(weapon_id)
 	_solver.step_movement(
@@ -142,10 +266,10 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 		_yaw,
 		forward_move,
 		side_move,
-		wdata.max_speed_hu * 0.82,
-		false,
-		false,
-		false,
+		wdata.max_speed_hu * 0.88,
+		want_jump,
+		want_jump,
+		want_duck,
 		false,
 		dt
 	)
@@ -192,6 +316,10 @@ func apply_hit_damage(
 		for child: Node in get_children():
 			if child is HitboxZone:
 				(child as HitboxZone).monitorable = false
+		var vel_m: Vector3 = SourceConstants.hu_vec_to_m(_solver.velocity_hu)
+		var imp: Vector3 = _last_hit_impulse if _last_hit_impulse.length_squared() > 1.0 else Vector3(randf_range(-40, 40), 55.0, randf_range(-40, 40))
+		_last_hit_impulse = Vector3.ZERO
+		died_spawn_ragdoll.emit(global_position, _yaw, _base_color, vel_m, imp)
 		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, w_id, is_hs)
 
 	return {"hit": true, "headshot": is_hs, "killed": killed}
@@ -206,41 +334,74 @@ func apply_blast_damage(
 ) -> void:
 	_solver.velocity_hu += knockback_hu
 	_solver.on_ground = false
+	_last_hit_impulse = SourceConstants.hu_vec_to_m(knockback_hu) * 28.0
 	apply_hit_damage(dmg, 0.6, SourceConstants.HitGroup.CHEST, attacker_id, attacker_name, attacker_team, w_id)
 
-func _find_visible_enemy(enemies: Array[Node3D]) -> Node3D:
+func _get_reaction_ticks() -> int:
+	return int(round(65.0 - accuracy * 53.0))
+
+func _roll_aim_error() -> void:
+	var inacc: float = 1.0 - accuracy
+	var cone: float = (0.0015 + pow(inacc, 2.05) * 0.1335) * _aim_variance
+	_aim_err_yaw = randf_range(-cone, cone)
+	_aim_err_pitch = randf_range(-cone * 0.6, cone * 0.6)
+
+static func _approach_angle(curr: float, target: float, max_step: float) -> float:
+	var diff: float = wrapf(target - curr, -PI, PI)
+	if absf(diff) <= max_step:
+		return wrapf(target, -PI, PI)
+	return wrapf(curr + signf(diff) * max_step, -PI, PI)
+
+func _find_best_visible_enemy(enemies: Array[Node3D]) -> Node3D:
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	var eye: Vector3 = global_position + Vector3(0.0, 1.22, 0.0)
+	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
 	var best: Node3D = null
-	var best_dist: float = 48.0
+	var best_score: float = 1e9
 
 	for e: Node3D in enemies:
 		if e == null or not is_instance_valid(e) or not e.get("is_alive"):
 			continue
-		var target_eye: Vector3 = e.global_position + Vector3(0.0, 1.1, 0.0)
-		var dist: float = eye.distance_to(target_eye)
-		if dist > best_dist:
+		var target_eye: Vector3 = e.global_position + Vector3(0.0, 1.12, 0.0)
+		var delta: Vector3 = target_eye - eye
+		var dist: float = delta.length()
+		if dist > 62.0 or dist < 0.2:
+			continue
+		var horiz := Vector3(delta.x, 0.0, delta.z).normalized()
+		var facing_dot: float = horiz.dot(fwd)
+		# 360-deg close-range awareness (< 6.5m), forward FOV cone beyond
+		if dist > 6.5 and facing_dot < -0.25:
 			continue
 		var q := PhysicsRayQueryParameters3D.create(eye, target_eye)
 		q.collision_mask = SourceConstants.LAYER_WORLD
 		q.exclude = [get_rid()]
-		var res: Dictionary = space.intersect_ray(q)
-		if res.is_empty():
-			best_dist = dist
-			best = e
+		if space.intersect_ray(q).is_empty():
+			var score: float = dist * (1.35 - maxf(0.0, facing_dot) * 0.35)
+			if score < best_score:
+				best_score = score
+				best = e
 	return best
 
-func _fire_at_target(target: Node3D) -> void:
+func _fire_at_target() -> void:
 	var wdata: WeaponData = WeaponCatalog.get_weapon(weapon_id)
-	_fire_cooldown = wdata.fire_interval * (2.6 - accuracy * 1.2)
-	var eye: Vector3 = global_position + Vector3(0.0, 1.22, 0.0)
-	var aim_pos: Vector3 = target.global_position + Vector3(0.0, 1.05, 0.0)
-	var cone: float = lerpf(0.14, 0.025, accuracy)
-	var dir: Vector3 = (aim_pos - eye).normalized()
-	dir = (dir + Vector3(randf_range(-cone, cone), randf_range(-cone, cone), randf_range(-cone, cone))).normalized()
+	if _burst_shots_left <= 0:
+		_burst_shots_left = 1 if not wdata.automatic else randi_range(2, 4)
+	_burst_shots_left -= 1
 
+	var ticks_between: int = maxi(8, int(round(wdata.fire_interval * 100.0)))
+	if _burst_shots_left <= 0:
+		_next_fire_tick = _tick + ticks_between + int(round((1.0 - accuracy) * 28.0)) + randi_range(8, 18)
+	else:
+		_next_fire_tick = _tick + ticks_between
+
+	var eye: Vector3 = global_position + Vector3(0.0, 1.22, 0.0)
+	var dir := Vector3(-sin(_yaw) * cos(_pitch), sin(_pitch), -cos(_yaw) * cos(_pitch)).normalized()
+	var spread: float = lerpf(0.055, 0.006, accuracy)
+	dir = (dir + Vector3(randf_range(-spread, spread), randf_range(-spread, spread), randf_range(-spread, spread))).normalized()
+
+	var end_pos: Vector3 = eye + dir * 70.0
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(eye, eye + dir * 60.0)
+	var q := PhysicsRayQueryParameters3D.create(eye, end_pos)
 	q.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PLAYER_HULL | SourceConstants.LAYER_HITBOX
 	q.collide_with_areas = true
 	q.collide_with_bodies = true
@@ -249,6 +410,12 @@ func _fire_at_target(target: Node3D) -> void:
 	q.exclude = excl
 
 	var res: Dictionary = space.intersect_ray(q)
+	var hit_pt: Vector3 = res.get("position", end_pos)
+	var hit_n: Vector3 = res.get("normal", Vector3.ZERO)
+	if world_root != null:
+		var t_col: Color = Color(1.0, 0.45, 0.25) if team == SourceConstants.Team.TERRORIST else Color(0.45, 0.85, 1.0)
+		BulletTracer.spawn(world_root, eye + dir * 0.45, hit_pt, t_col, hit_n)
+
 	if res.is_empty():
 		return
 	var col: Object = res["collider"]
@@ -256,7 +423,7 @@ func _fire_at_target(target: Node3D) -> void:
 		if col.has_method(&"receive_hitbox_shot"):
 			col.receive_hitbox_shot(wdata.damage * 0.72, wdata.armor_ratio, actor_id, display_name, team, weapon_id)
 		elif col.has_method(&"apply_hit_damage"):
-			var hg: int = SourceConstants.HitGroup.HEAD if randf() < accuracy * 0.25 else SourceConstants.HitGroup.CHEST
+			var hg: int = SourceConstants.HitGroup.HEAD if randf() < accuracy * 0.22 else SourceConstants.HitGroup.CHEST
 			col.apply_hit_damage(wdata.damage * 0.65, wdata.armor_ratio, hg, actor_id, display_name, team, weapon_id)
 
 func _compute_astar_path(nav_graph: Dictionary, start_pos: Vector3, goal_pos: Vector3) -> Array[Vector3]:
@@ -333,18 +500,13 @@ func _build_visuals_and_hitboxes() -> void:
 	skin_mat.albedo_color = Color(0.84, 0.68, 0.56)
 	skin_mat.roughness = 0.75
 
-	# Legs
 	_add_visual_box(Vector3(0.18, 0.55, 0.20), Vector3(-0.12, 0.28, 0.0), dark_mat)
 	_add_visual_box(Vector3(0.18, 0.55, 0.20), Vector3(0.12, 0.28, 0.0), dark_mat)
-	# Torso
 	_add_visual_box(Vector3(0.44, 0.54, 0.26), Vector3(0.0, 0.84, 0.0), _body_mat)
-	# Head + helmet
 	_add_visual_box(Vector3(0.24, 0.24, 0.24), Vector3(0.0, 1.24, 0.0), skin_mat)
 	_add_visual_box(Vector3(0.26, 0.11, 0.26), Vector3(0.0, 1.33, 0.0), _body_mat)
-	# Rifle silhouette
 	_add_visual_box(Vector3(0.06, 0.08, 0.58), Vector3(0.22, 0.94, -0.26), dark_mat)
 
-	# Overhead green teammate nameplate
 	_nameplate = Label3D.new()
 	_nameplate.text = display_name
 	_nameplate.position = Vector3(0.0, 1.62, 0.0)
@@ -354,7 +516,6 @@ func _build_visuals_and_hitboxes() -> void:
 	_nameplate.outline_size = 6
 	add_child(_nameplate)
 
-	# 4-Zone Hitbox Areas (Head, Chest, Stomach, Legs)
 	_add_hitbox(SourceConstants.HitGroup.HEAD, Vector3(0.28, 0.28, 0.28), Vector3(0.0, 1.25, 0.0))
 	_add_hitbox(SourceConstants.HitGroup.CHEST, Vector3(0.48, 0.34, 0.30), Vector3(0.0, 0.96, 0.0))
 	_add_hitbox(SourceConstants.HitGroup.STOMACH, Vector3(0.44, 0.24, 0.28), Vector3(0.0, 0.68, 0.0))

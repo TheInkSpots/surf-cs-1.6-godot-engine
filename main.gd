@@ -1,9 +1,10 @@
 extends Node3D
 
 ## Root Game Orchestrator (main.gd):
-## Manages map loading (surf_sandbox_01 / de_dust2), 4-phase GameRulesEngine,
-## CS 1.6 EconomySystem, BotController roster, planted C4 entity, continuous
-## swept surf triggers & run timer, and UI modal focus.
+## Manages Starting Menu, map loading (surf_sandbox_04 / surf_sandbox_01 / de_dust2),
+## 4-phase GameRulesEngine, CS 1.6 EconomySystem, smart PODBot roster, ragdolls,
+## 4WD Buggy vehicles, multiply surf boosters, ladder volumes, single-player
+## auto-restart on death, and HUD radar/telemetry.
 
 const PLAYER_SCENE: PackedScene = preload("res://features/player/player.tscn")
 const BOT_SCENE: PackedScene = preload("res://features/combat/bot_actor.tscn")
@@ -12,26 +13,33 @@ const BOT_SCENE: PackedScene = preload("res://features/combat/bot_actor.tscn")
 @onready var hud: GameHUD = %GameHUD
 @onready var buy_menu: BuyMenu = %BuyMenu
 @onready var pause_menu: PauseMenu = %PauseMenu
+@onready var start_menu: StartMenu = %StartMenu
 
 var current_map: MapBase = null
 var player: PlayerController = null
 var bots: Array[BotController] = []
+var death_ragdolls: Array[RagdollActor] = []
 var rules: GameRulesEngine = GameRulesEngine.new()
 var economy: EconomySystem = EconomySystem.new()
 
 # --- Match Config ---
 var bots_enabled: bool = false
+var single_player_restart: bool = true
 var t_bot_count: int = 3
 var ct_bot_count: int = 4
 var bot_accuracy: float = 0.55
 var player_team: int = SourceConstants.Team.TERRORIST
+var _game_started: bool = false
 
-# --- Surf Run Timer & Checkpoint State ---
+# --- Surf Run Timer, Booster Cooldowns & Death Restart ---
 var _surf_stage: int = 1
 var _surf_running: bool = false
 var _surf_time: float = 0.0
 var _surf_pb: float = 0.0
 var _prev_player_pos: Vector3 = Vector3.ZERO
+var _booster_cooldowns: Dictionary = {} ## booster_id -> seconds_left
+var _blast_pad_cooldown: float = 0.0
+var _death_restart_timer: float = -1.0
 
 # --- Planted C4 World Visual & Beep ---
 var _planted_c4_node: Node3D = null
@@ -43,28 +51,51 @@ func _ready() -> void:
 	player.world_root = world_container
 	add_child(player)
 	player.checkpoint_respawn_requested.connect(_respawn_at_surf_checkpoint)
+	player.interact_requested.connect(_on_player_interact)
+	player.damage_taken_flash.connect(hud.trigger_damage_flash)
 	player.weapon_system.c4_planted.connect(_on_c4_planted)
 	player.weapon_system.c4_defused.connect(_on_c4_defused)
+	player.weapon_system.shot_fired_world.connect(_on_player_shot_world)
 
 	rules.round_reset_requested.connect(_start_next_round)
 	rules.c4_detonated_requested.connect(_on_c4_detonated)
 
 	EventBus.buy_item_requested.connect(_on_buy_item_requested)
-	EventBus.map_change_requested.connect(load_map)
+	EventBus.map_change_requested.connect(func(mid: StringName) -> void: load_map(mid, {}))
 	EventBus.settings_changed.connect(_on_settings_changed)
 	EventBus.actor_killed.connect(_on_actor_killed)
 	EventBus.round_ended.connect(_on_round_ended)
 
 	buy_menu.closed.connect(_capture_mouse)
 	pause_menu.resumed.connect(_capture_mouse)
+	start_menu.game_launch_requested.connect(_on_start_menu_launch)
 
-	# Boot directly into surf_sandbox_01 (switchable to de_dust2 via [ESC])
-	load_map(&"surf_sandbox_01")
+	# Load preview background map behind StartMenu, keeping cursor visible
+	load_map(&"surf_sandbox_04", {})
+	player.set_input_locked(true)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	start_menu.visible = true
+
+func _on_start_menu_launch(cfg: Dictionary) -> void:
+	_game_started = true
+	player_team = cfg.get("player_team", SourceConstants.Team.TERRORIST)
+	single_player_restart = cfg.get("single_player_restart", true)
+	t_bot_count = cfg.get("t_bots", 3)
+	ct_bot_count = cfg.get("ct_bots", 4)
+	bot_accuracy = cfg.get("bot_accuracy", 0.55)
+	player.mouse_sensitivity = cfg.get("sensitivity", 0.0022)
+	player.base_fov = cfg.get("fov", 90.0)
+	player.camera.fov = player.base_fov
+	load_map(cfg.get("map_id", &"surf_sandbox_04"), cfg)
 	_capture_mouse()
 
-func load_map(map_id: StringName) -> void:
+func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 	_clear_bots()
+	_clear_death_ragdolls()
 	_clear_planted_c4()
+	_booster_cooldowns.clear()
+	_death_restart_timer = -1.0
+
 	if current_map != null and is_instance_valid(current_map):
 		current_map.queue_free()
 		current_map = null
@@ -72,20 +103,23 @@ func load_map(map_id: StringName) -> void:
 	match map_id:
 		&"de_dust2":
 			current_map = DeDust2Map.new()
-		_:
+		&"surf_sandbox_01":
 			current_map = SurfSandbox01.new()
+		_:
+			current_map = SurfSandbox04.new()
 
 	world_container.add_child(current_map)
 	current_map.build_map()
+	player.footstep_sfx_id = current_map.footstep_sfx_id
 
-	# Apply MapType defaults: Surf = no bots + 150 airaccel; Bomb = bots ON + 10 airaccel
-	bots_enabled = current_map.default_bots_enabled
+	bots_enabled = overrides.get("bots_enabled", current_map.default_bots_enabled)
 	if current_map.map_type == SourceConstants.MapType.SURF:
-		player.solver.sv_airaccelerate = SourceConstants.SV_AIRACCELERATE_SURF
-		player.solver.sv_maxvelocity = SourceConstants.SV_MAXVELOCITY_SURF
+		player.solver.sv_airaccelerate = overrides.get("sv_airaccelerate", SourceConstants.SV_AIRACCELERATE_SURF)
+		player.solver.sv_maxvelocity = overrides.get("sv_maxvelocity", SourceConstants.SV_MAXVELOCITY_SURF)
 	else:
-		player.solver.sv_airaccelerate = SourceConstants.SV_AIRACCELERATE_COMP
-		player.solver.sv_maxvelocity = SourceConstants.SV_MAXVELOCITY
+		player.solver.sv_airaccelerate = overrides.get("sv_airaccelerate", SourceConstants.SV_AIRACCELERATE_COMP)
+		player.solver.sv_maxvelocity = overrides.get("sv_maxvelocity", SourceConstants.SV_MAXVELOCITY)
+	player.solver.sv_gravity = overrides.get("sv_gravity", SourceConstants.SV_GRAVITY)
 
 	_surf_stage = 1
 	_surf_running = false
@@ -107,6 +141,8 @@ func load_map(map_id: StringName) -> void:
 	EventBus.toast_requested.emit("Loaded %s" % current_map.map_title, Color(0.4, 0.92, 1.0))
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not _game_started:
+		return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -126,8 +162,22 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 func _physics_process(delta: float) -> void:
-	if current_map == null or player == null:
+	if current_map == null or player == null or not _game_started:
 		return
+
+	# Handle single-player auto-restart countdown after player death
+	if _death_restart_timer > 0.0:
+		_death_restart_timer -= delta
+		if _death_restart_timer <= 0.0:
+			_death_restart_timer = -1.0
+			_start_next_round()
+			return
+
+	# Tick booster & blast pad cooldowns
+	for k: Variant in _booster_cooldowns.keys():
+		_booster_cooldowns[k] = maxf(float(_booster_cooldowns[k]) - delta, 0.0)
+	if _blast_pad_cooldown > 0.0:
+		_blast_pad_cooldown = maxf(_blast_pad_cooldown - delta, 0.0)
 
 	# Update Scoreboard on [TAB] / [F3]
 	var show_board: bool = Input.is_action_pressed(&"scoreboard") and not pause_menu.visible
@@ -193,7 +243,7 @@ func _physics_process(delta: float) -> void:
 
 	rules.step_tick(delta, alive_t, alive_ct, total_t, total_ct)
 
-	# Periodic match clock & surf telemetry HUD broadcast
+	# Periodic HUD broadcast (clock, surf telemetry, vehicle HUD, tactical radar)
 	_round_hud_accum += delta
 	if _round_hud_accum >= 0.05:
 		_round_hud_accum = 0.0
@@ -206,6 +256,13 @@ func _physics_process(delta: float) -> void:
 			_surf_pb,
 			_surf_stage
 		)
+		hud.update_mode_tag(player.solver.on_ladder)
+		if player.active_vehicle != null:
+			var cam_str: String = "COCKPIT" if player.active_vehicle.camera_view == BuggyVehicle.CameraView.COCKPIT_FIRST_PERSON else "CHASE"
+			hud.update_vehicle_hud(true, player.active_vehicle.get_speed_kmh(), cam_str)
+		else:
+			hud.update_vehicle_hud(false)
+		hud.update_radar_state(player.global_position, player.yaw, _collect_radar_blips())
 
 func _step_player_triggers(dt: float) -> void:
 	if _surf_running:
@@ -226,6 +283,7 @@ func _step_player_triggers(dt: float) -> void:
 
 	player.in_buy_zone = false
 	player.in_bomb_site = &""
+	player.in_ladder_volume = false
 
 	for trig: Dictionary in hits:
 		var kind: StringName = trig["kind"]
@@ -237,6 +295,10 @@ func _step_player_triggers(dt: float) -> void:
 					player.in_buy_zone = true
 			&"bomb_site":
 				player.in_bomb_site = data.get("site", &"A")
+			&"ladder":
+				player.in_ladder_volume = true
+				player.active_ladder_normal = data.get("normal", Vector3.FORWARD)
+				player.active_ladder_speed = data.get("climb_speed", 210.0)
 			&"surf_start":
 				_surf_stage = 1
 				_surf_running = true
@@ -257,11 +319,52 @@ func _step_player_triggers(dt: float) -> void:
 						EventBus.toast_requested.emit("Course Finished: %.2fs" % _surf_time, Color(1.0, 0.9, 0.35))
 					player.play_sfx(&"checkpoint")
 			&"booster":
-				var boost_hu: Vector3 = data.get("boost_hu", Vector3.ZERO)
-				player.solver.velocity_hu = boost_hu
-				player.solver.on_ground = false
+				# Multiply surf booster physics with per-trigger cooldown so fast entries scale proportionally!
+				var bid: StringName = data.get("id", &"boost")
+				if float(_booster_cooldowns.get(bid, 0.0)) <= 0.0:
+					_booster_cooldowns[bid] = 0.30
+					var mult: float = float(data.get("multiplier", 1.55))
+					var min_spd: float = float(data.get("min_speed_hu", 900.0))
+					var add_y: float = float(data.get("add_y_hu", 220.0))
+					var fallback_dir: Vector3 = data.get("dir", Vector3(0.0, 0.0, -1.0))
+					var horiz := Vector3(player.solver.velocity_hu.x, 0.0, player.solver.velocity_hu.z)
+					var cur_spd: float = horiz.length()
+					var boost_dir: Vector3 = (horiz / cur_spd) if cur_spd > 45.0 else fallback_dir.normalized()
+					var new_spd: float = maxf(cur_spd * mult, min_spd)
+					new_spd = minf(new_spd, player.solver.sv_maxvelocity)
+					player.solver.velocity_hu.x = boost_dir.x * new_spd
+					player.solver.velocity_hu.z = boost_dir.z * new_spd
+					player.solver.velocity_hu.y = maxf(player.solver.velocity_hu.y * 1.15, add_y)
+					player.solver.on_ground = false
+					player.play_sfx(&"boost_whoosh")
+			&"blast_pad":
+				if _blast_pad_cooldown <= 0.0:
+					_blast_pad_cooldown = 1.2
+					var orig: Vector3 = data.get("origin", Vector3.ZERO)
+					ExplosionVFX.spawn(world_container, orig, 1.25)
+					player.play_sfx(&"explosion")
+					var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+					VPhysicsHelpers.apply_radial_explosion(space, orig, data.get("radius_hu", 420.0), data.get("damage", 180.0), 1.8)
+					EventBus.toast_requested.emit("RAGDOLL BLAST DETONATED!", Color(1.0, 0.45, 0.25))
 			&"teleport":
 				_respawn_at_surf_checkpoint()
+
+func _on_player_interact() -> void:
+	if current_map == null or player == null or player.active_vehicle != null:
+		return
+	for v: BuggyVehicle in current_map.vehicles:
+		if v != null and is_instance_valid(v) and player.global_position.distance_to(v.global_position) <= 3.8:
+			player.enter_vehicle(v)
+			return
+
+func _on_player_shot_world(origin: Vector3, radius_hu: float) -> void:
+	for b: BotController in bots:
+		if b != null and is_instance_valid(b):
+			b.notify_sound_event(origin, radius_hu, player_team)
+
+func _on_bot_spawn_ragdoll(pos: Vector3, yaw: float, col: Color, vel_m: Vector3, impulse: Vector3) -> void:
+	var rag: RagdollActor = RagdollActor.spawn(world_container, pos, yaw, col, vel_m, impulse, 18.0)
+	death_ragdolls.append(rag)
 
 func _respawn_at_surf_checkpoint() -> void:
 	if current_map == null:
@@ -282,15 +385,19 @@ func _spawn_bots() -> void:
 
 	for i: int in range(t_bot_count):
 		var bot := BOT_SCENE.instantiate() as BotController
+		bot.world_root = world_container
 		world_container.add_child(bot)
 		bot.setup_bot(next_id, t_names[i % t_names.size()], SourceConstants.Team.TERRORIST, bot_accuracy, player_team)
+		bot.died_spawn_ragdoll.connect(_on_bot_spawn_ragdoll)
 		bots.append(bot)
 		next_id += 1
 
 	for i: int in range(ct_bot_count):
 		var bot := BOT_SCENE.instantiate() as BotController
+		bot.world_root = world_container
 		world_container.add_child(bot)
 		bot.setup_bot(next_id, ct_names[i % ct_names.size()], SourceConstants.Team.COUNTER_TERRORIST, bot_accuracy, player_team)
+		bot.died_spawn_ragdoll.connect(_on_bot_spawn_ragdoll)
 		bots.append(bot)
 		next_id += 1
 
@@ -319,6 +426,7 @@ func _spawn_all_actors(full_reset_weapons: bool) -> void:
 
 func _start_next_round() -> void:
 	_clear_planted_c4()
+	_clear_death_ragdolls()
 	if current_map != null:
 		current_map.reset_dynamic_props()
 	economy.start_round()
@@ -352,10 +460,10 @@ func _on_c4_defused() -> void:
 
 func _on_c4_detonated() -> void:
 	if _planted_c4_node != null and is_instance_valid(_planted_c4_node):
+		var c4_pos: Vector3 = _planted_c4_node.global_position
+		ExplosionVFX.spawn(world_container, c4_pos, 2.2)
 		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
-		var hits: Array[Dictionary] = VPhysicsHelpers.apply_radial_explosion(
-			space, _planted_c4_node.global_position, 900.0, 420.0, 2.5
-		)
+		var hits: Array[Dictionary] = VPhysicsHelpers.apply_radial_explosion(space, c4_pos, 900.0, 420.0, 2.5)
 		for hit: Dictionary in hits:
 			var actor: Node = hit["node"]
 			if actor != null and actor.has_method(&"apply_blast_damage"):
@@ -363,7 +471,7 @@ func _on_c4_detonated() -> void:
 		player.play_sfx(&"explosion")
 	_clear_planted_c4()
 
-func _on_actor_killed(killer_id: int, _kname: String, _vid: int, _vname: String, wid: StringName, _hs: bool) -> void:
+func _on_actor_killed(killer_id: int, kname: String, victim_id: int, _vname: String, wid: StringName, _hs: bool) -> void:
 	if killer_id == player.actor_id:
 		player.kills += 1
 		var reward: int = WeaponCatalog.get_weapon(wid).kill_reward
@@ -374,6 +482,11 @@ func _on_actor_killed(killer_id: int, _kname: String, _vid: int, _vname: String,
 			if b.actor_id == killer_id:
 				b.kills += 1
 				break
+
+	# Single-player mode: automatically restart the round when the player is killed
+	if victim_id == player.actor_id and single_player_restart:
+		_death_restart_timer = 2.4
+		hud.show_banner("KILLED BY %s — RESTARTING..." % kname.to_upper(), Color(1.0, 0.28, 0.24), 2.3)
 
 func _on_round_ended(winner_team: int, reason: StringName, _t_score: int, _ct_score: int) -> void:
 	var payouts: Dictionary = economy.compute_round_payouts(winner_team, reason)
@@ -420,6 +533,7 @@ func _on_buy_item_requested(item_id: StringName) -> void:
 
 func _on_settings_changed(cfg: Dictionary) -> void:
 	bots_enabled = cfg.get("bots_enabled", bots_enabled)
+	single_player_restart = cfg.get("single_player_restart", single_player_restart)
 	t_bot_count = cfg.get("t_bots", t_bot_count)
 	ct_bot_count = cfg.get("ct_bots", ct_bot_count)
 	bot_accuracy = cfg.get("bot_accuracy", bot_accuracy)
@@ -450,6 +564,7 @@ func _open_pause_menu() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	pause_menu.open_menu({
 		"bots_enabled": bots_enabled,
+		"single_player_restart": single_player_restart,
 		"t_bots": t_bot_count,
 		"ct_bots": ct_bot_count,
 		"bot_accuracy": bot_accuracy,
@@ -468,10 +583,32 @@ func _clear_bots() -> void:
 			b.queue_free()
 	bots.clear()
 
+func _clear_death_ragdolls() -> void:
+	for r: RagdollActor in death_ragdolls:
+		if r != null and is_instance_valid(r):
+			r.queue_free()
+	death_ragdolls.clear()
+
 func _clear_planted_c4() -> void:
 	if _planted_c4_node != null and is_instance_valid(_planted_c4_node):
 		_planted_c4_node.queue_free()
 	_planted_c4_node = null
+
+func _collect_radar_blips() -> Array[Dictionary]:
+	var blips: Array[Dictionary] = []
+	for b: BotController in bots:
+		if b != null and is_instance_valid(b) and b.is_alive:
+			var col: Color = Color(0.28, 0.92, 0.45) if b.team == player_team else Color(1.0, 0.28, 0.24)
+			blips.append({"pos": b.global_position, "color": col, "size": 3.5})
+	if current_map != null:
+		for k: Variant in current_map.bomb_site_centers.keys():
+			blips.append({"pos": current_map.bomb_site_centers[k], "color": Color(1.0, 0.85, 0.25), "size": 4.2})
+		for v: BuggyVehicle in current_map.vehicles:
+			if v != null and is_instance_valid(v):
+				blips.append({"pos": v.global_position, "color": Color(0.35, 0.90, 1.0), "size": 4.0})
+	if _planted_c4_node != null and is_instance_valid(_planted_c4_node):
+		blips.append({"pos": _planted_c4_node.global_position, "color": Color(1.0, 0.15, 0.10), "size": 5.0})
+	return blips
 
 func _build_scoreboard_text() -> String:
 	var lines: PackedStringArray = PackedStringArray()

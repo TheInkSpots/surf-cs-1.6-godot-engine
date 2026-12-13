@@ -12,22 +12,23 @@ extends RefCounted
 static func apply_implicit_damping(vel: Vector3, accel: Vector3, damping: float, dt: float) -> Vector3:
 	return (vel + accel * dt) / (1.0 + maxf(damping, 0.0) * dt)
 
-## Velocity-level critically damped PD/PID controller for Gravity Gun carrying.
-## Mass-independent stability with zero spring overshoot against static walls.
+## Smooth critically-damped velocity tracking controller for Gravity Gun carrying.
+## Uses proportional target velocity blended smoothly into current_vel to avoid
+## discrete-step velocity oscillation while remaining mass-independent.
 static func compute_pid_hold_velocity(
 	current_pos: Vector3,
 	target_pos: Vector3,
 	current_vel: Vector3,
-	kp: float = 18.0,
-	kd: float = 2.8,
-	max_speed: float = 18.0
+	kp: float = 13.5,
+	blend: float = 0.42,
+	max_speed: float = 16.0
 ) -> Vector3:
 	var pos_err: Vector3 = target_pos - current_pos
-	var cmd_vel: Vector3 = pos_err * kp - current_vel * kd
-	var speed: float = cmd_vel.length()
+	var desired_vel: Vector3 = pos_err * kp
+	var speed: float = desired_vel.length()
 	if speed > max_speed:
-		cmd_vel = (cmd_vel / speed) * max_speed
-	return cmd_vel
+		desired_vel = (desired_vel / speed) * max_speed
+	return current_vel.lerp(desired_vel, clampf(blend, 0.05, 1.0))
 
 ## Computes radial explosion impulse and applies it to all Jolt RigidBody3D props
 ## within blast radius R, returning an Array of hit Dictionaries for actors.

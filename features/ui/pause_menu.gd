@@ -10,6 +10,7 @@ extends Control
 signal resumed()
 
 var _bots_check: CheckBox
+var _sp_restart_check: CheckBox
 var _t_bots_spin: SpinBox
 var _ct_bots_spin: SpinBox
 var _acc_slider: HSlider
@@ -25,6 +26,7 @@ func _ready() -> void:
 
 func open_menu(config: Dictionary) -> void:
 	_bots_check.button_pressed = config.get("bots_enabled", false)
+	_sp_restart_check.button_pressed = config.get("single_player_restart", true)
 	_t_bots_spin.value = config.get("t_bots", 3)
 	_ct_bots_spin.value = config.get("ct_bots", 4)
 	_acc_slider.value = config.get("bot_accuracy", 0.55) * 100.0
@@ -40,6 +42,7 @@ func close_menu() -> void:
 func _emit_settings(extra: Dictionary = {}) -> void:
 	var cfg: Dictionary = {
 		"bots_enabled": _bots_check.button_pressed,
+		"single_player_restart": _sp_restart_check.button_pressed,
 		"t_bots": int(_t_bots_spin.value),
 		"ct_bots": int(_ct_bots_spin.value),
 		"bot_accuracy": _acc_slider.value / 100.0,
@@ -81,8 +84,17 @@ func _build_ui() -> void:
 	map_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(map_row)
 
+	var btn_lab := Button.new()
+	btn_lab.text = "surf_sandbox_04 [LAB]"
+	btn_lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_lab.pressed.connect(func() -> void:
+		EventBus.map_change_requested.emit(&"surf_sandbox_04")
+		close_menu()
+	)
+	map_row.add_child(btn_lab)
+
 	var btn_surf := Button.new()
-	btn_surf.text = "Load surf_sandbox_01 [SURF]"
+	btn_surf.text = "surf_sandbox_01 [SURF]"
 	btn_surf.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_surf.pressed.connect(func() -> void:
 		EventBus.map_change_requested.emit(&"surf_sandbox_01")
@@ -91,7 +103,7 @@ func _build_ui() -> void:
 	map_row.add_child(btn_surf)
 
 	var btn_dust := Button.new()
-	btn_dust.text = "Load de_dust2 [BOMB]"
+	btn_dust.text = "de_dust2 [BOMB]"
 	btn_dust.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_dust.pressed.connect(func() -> void:
 		EventBus.map_change_requested.emit(&"de_dust2")
@@ -122,10 +134,14 @@ func _build_ui() -> void:
 	)
 	team_row.add_child(btn_ct)
 
-	# Bot Settings
+	# Bot & Single-Player Settings
 	_bots_check = CheckBox.new()
 	_bots_check.text = "Enable Bots (Default OFF on Surf, ON on de_dust2)"
 	vbox.add_child(_bots_check)
+
+	_sp_restart_check = CheckBox.new()
+	_sp_restart_check.text = "Single-Player: Auto-Restart on Death"
+	vbox.add_child(_sp_restart_check)
 
 	var bot_counts := HBoxContainer.new()
 	bot_counts.add_theme_constant_override("separation", 10)

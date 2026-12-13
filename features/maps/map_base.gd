@@ -9,6 +9,7 @@ var map_id: StringName = &"surf_sandbox_01"
 var map_title: String = "Surf Sandbox 01"
 var map_type: int = SourceConstants.MapType.SURF
 var default_bots_enabled: bool = false
+var footstep_sfx_id: StringName = &"step_concrete"
 
 var t_spawns: Array[Dictionary] = []
 var ct_spawns: Array[Dictionary] = []
@@ -18,6 +19,9 @@ var nav_graph: Dictionary = {"nodes": {}, "edges": {}}
 var bomb_site_centers: Dictionary = {} ## &"A" / &"B" -> Vector3
 var dynamic_props: Array[Dictionary] = [] ## {"body": RigidBody3D, "spawn": Vector3, "half_h": float}
 var water_volumes: Array[Dictionary] = [] ## {"aabb": AABB, "surface_y": float}
+var vehicles: Array[BuggyVehicle] = []
+var ragdoll_spawns: Array[Dictionary] = [] ## {"pos": Vector3, "yaw": float, "color": Color}
+var active_ragdolls: Array[RagdollActor] = []
 
 func build_map() -> void:
 	pass
@@ -30,6 +34,19 @@ func reset_dynamic_props() -> void:
 			rb.global_rotation = Vector3.ZERO
 			rb.linear_velocity = Vector3.ZERO
 			rb.angular_velocity = Vector3.ZERO
+	for v: BuggyVehicle in vehicles:
+		if v != null and is_instance_valid(v):
+			v.reset_to_spawn()
+	reset_sandbox_ragdolls()
+
+func reset_sandbox_ragdolls() -> void:
+	for r: RagdollActor in active_ragdolls:
+		if r != null and is_instance_valid(r):
+			r.queue_free()
+	active_ragdolls.clear()
+	for sp: Dictionary in ragdoll_spawns:
+		var rag: RagdollActor = RagdollActor.spawn(self, sp["pos"], sp["yaw"], sp["color"], Vector3.ZERO, Vector3.ZERO, -1.0)
+		active_ragdolls.append(rag)
 
 func step_water_buoyancy() -> void:
 	if water_volumes.is_empty():

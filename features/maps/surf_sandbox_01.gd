@@ -37,13 +37,13 @@ func build_map() -> void:
 	# half_width = 3.2m, height = 3.85m -> slope = atan2(3.85, 3.2) = 50.3 deg (n_y = 0.639 < 0.7)
 	MapBuilderHelpers.add_surf_ramp(self, Vector3(0.0, 8.5, -24.0), 6.4, 3.85, 36.0, 0.0, &"surf_ramp")
 
-	# Mid-air speed booster at end of Ramp 1
+	# Mid-air multiply surf booster at end of Ramp 1 (1.55x speed multiplier!)
 	MapBuilderHelpers.add_trigger_volume(
 		self,
 		&"booster",
 		Vector3(0.0, 8.5, -44.5),
 		Vector3(9.0, 5.5, 3.0),
-		{"boost_hu": Vector3(0.0, 220.0, -780.0)},
+		{"id": &"s1_boost", "multiplier": 1.55, "min_speed_hu": 1050.0, "add_y_hu": 240.0, "dir": Vector3(0.0, 0.0, -1.0)},
 		&"surf_booster"
 	)
 
@@ -65,12 +65,13 @@ func build_map() -> void:
 
 	# --- STAGE 3: Gold High-Speed Ramp + Launch Booster + Finish Platform ---
 	MapBuilderHelpers.add_surf_ramp(self, Vector3(0.0, 0.2, -172.0), 6.2, 3.8, 36.0, 0.0, &"surf_ramp_gold")
+	# Stage 3 Multiply Surf Booster (1.65x speed multiplier + launch lift!)
 	MapBuilderHelpers.add_trigger_volume(
 		self,
 		&"booster",
 		Vector3(0.0, 1.4, -193.0),
 		Vector3(9.5, 5.5, 3.5),
-		{"boost_hu": Vector3(0.0, 480.0, -920.0)},
+		{"id": &"s3_boost", "multiplier": 1.65, "min_speed_hu": 1250.0, "add_y_hu": 480.0, "dir": Vector3(0.0, 0.0, -1.0)},
 		&"surf_booster"
 	)
 

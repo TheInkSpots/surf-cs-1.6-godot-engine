@@ -14,6 +14,7 @@ func build_map() -> void:
 	map_title = "de_dust2 — Bomb Defusal"
 	map_type = SourceConstants.MapType.BOMB
 	default_bots_enabled = true
+	footstep_sfx_id = &"step_sand"
 
 	MapBuilderHelpers.add_sky_and_sun(self, Color(0.28, 0.54, 0.84), Color(0.88, 0.80, 0.64), -52.0, -35.0)
 
