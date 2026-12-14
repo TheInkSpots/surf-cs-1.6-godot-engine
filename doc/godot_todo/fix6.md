@@ -1,0 +1,1 @@
+1. enhance the ladder physics: when players move left or right towards the ladder, players can move up or down. and when players press up and left or right key towards to ladder, player can move up or down even faster then normal only press up key to move up. just like cs 1.6;

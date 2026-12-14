@@ -462,9 +462,11 @@ func _clamp_velocity() -> void:
 func get_horizontal_speed_hu() -> float:
 	return Vector2(velocity_hu.x, velocity_hu.z).length()
 
-## Source func_ladder movement: bypasses gravity, climbs along 3D look pitch
-## when holding W/S, strafes laterally across rungs with A/D, smoothly enters
-## downward from the upper platform lip, and jumps off cleanly on Space.
+## Authentic GoldSrc / CS 1.6 PM_LadderMove:
+## Combines un-normalized forward + strafe wish velocity (W/S + A/D), projects onto the
+## ladder plane, and converts inward normal push (-v_normal) into vertical climb velocity
+## via n x (UP x n). Moving left/right into the ladder climbs up/down, and holding W + A/D
+## angled ~45° into the ladder achieves classic CS 1.6 sqrt(2) (~1.41x) fast-ladder speed!
 func step_ladder_movement(
 	body: CharacterBody3D,
 	yaw: float,
@@ -481,55 +483,43 @@ func step_ladder_movement(
 	on_ground = false
 	on_surf_ramp = false
 
+	var n: Vector3 = Vector3(ladder_normal.x, 0.0, ladder_normal.z).normalized()
 	if jump_just_pressed:
-		velocity_hu = ladder_normal.normalized() * 270.0 + Vector3.UP * 165.0
+		velocity_hu = n * 270.0 + Vector3.UP * 165.0
 		on_ladder = false
 		return true
 
-	var n: Vector3 = Vector3(ladder_normal.x, 0.0, ladder_normal.z).normalized()
 	var basis_vecs: Array[Vector3] = horizontal_basis_from_yaw(yaw)
 	var fwd_xz: Vector3 = basis_vecs[0]
 	var right_xz: Vector3 = basis_vecs[1]
-
 	var look_3d := Vector3(fwd_xz.x * cos(pitch), sin(pitch), fwd_xz.z * cos(pitch)).normalized()
+
+	# GoldSrc PM_LadderMove: independent forward + side speed (no diagonal normalization -> sqrt(2) fast climb!)
+	var wish_vel: Vector3 = look_3d * (forward_move * climb_speed_hu) + right_xz * (side_move * climb_speed_hu)
+	var normal_speed: float = wish_vel.dot(n)
+	var tangent_vel: Vector3 = wish_vel - n * normal_speed
+	# Perpendicular up vector on the ladder plane: n x (UP x n) = UP for vertical ladders
+	var ladder_up: Vector3 = n.cross(Vector3.UP.cross(n))
+	if ladder_up.length_squared() > 0.0001:
+		ladder_up = ladder_up.normalized()
+	else:
+		ladder_up = Vector3.UP
+
+	var climb_vel: Vector3 = tangent_vel - ladder_up * normal_speed
 	var at_top_lip: bool = body.global_position.y >= ladder_top_y - 0.18
-	var climb_vel: Vector3 = Vector3.ZERO
 
-	if absf(forward_move) > 0.05:
-		var facing_wall: bool = fwd_xz.dot(-n) > 0.15
-		var vertical_sign: float
-		if look_3d.y < -0.18:
-			# Looking down + W climbs down; looking down + S climbs up
-			vertical_sign = -1.0
-		elif look_3d.y > 0.18:
-			# Looking up + W climbs up; looking up + S climbs down
-			vertical_sign = 1.0
-		elif at_top_lip:
-			# At the upper deck lip looking level: walking forward off the edge descends!
-			vertical_sign = -1.0 if not facing_wall else 1.0
-		else:
-			vertical_sign = 1.0 if facing_wall else -1.0
-
-		var vert_cmd: float = forward_move * vertical_sign
-		climb_vel += Vector3.UP * (vert_cmd * climb_speed_hu)
-
-		if at_top_lip and vert_cmd > 0.05:
-			# Cleanly top out onto the upper deck and release ladder capture
-			velocity_hu = (-n) * 155.0 + Vector3.UP * 95.0
-			on_ladder = false
-			_try_player_move(body, dt)
-			return true
-		elif at_top_lip and vert_cmd < -0.05:
-			# Guide gently outward (+n) past the deck lip onto the rungs
-			climb_vel += n * 95.0
-		else:
-			# Gentle pull toward ladder plane while mid-shaft
-			climb_vel += (-n) * (absf(forward_move) * 35.0)
-
-	if absf(side_move) > 0.05:
-		var tangent: Vector3 = Vector3.UP.cross(n).normalized()
-		var side_proj: float = right_xz.dot(tangent)
-		climb_vel += tangent * (side_move * signf(side_proj if absf(side_proj) > 0.1 else 1.0) * climb_speed_hu * 0.72)
+	if at_top_lip and climb_vel.y > 20.0:
+		# Cleanly top out onto the upper deck and release ladder capture
+		velocity_hu = (-n) * 155.0 + Vector3.UP * 95.0
+		on_ladder = false
+		_try_player_move(body, dt)
+		return true
+	elif at_top_lip and climb_vel.y < -20.0:
+		# Guide gently outward (+n) past the deck lip onto the rungs
+		climb_vel += n * 95.0
+	elif not at_top_lip and (absf(forward_move) > 0.05 or absf(side_move) > 0.05):
+		# Subtle pull toward ladder plane while mid-shaft so fast strafe-climbs stay engaged
+		climb_vel += (-n) * 20.0
 
 	velocity_hu = climb_vel
 	_try_player_move(body, dt)
