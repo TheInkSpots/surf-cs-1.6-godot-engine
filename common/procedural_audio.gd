@@ -54,6 +54,8 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 			stream = _synth_splash(0.24, 91)
 		&"weapon_pickup":
 			stream = _synth_tone(0.08, 620.0, 980.0, 0.25, false)
+		&"reload_click":
+			stream = _synth_tone(0.06, 980.0, 520.0, 0.24, true)
 		&"cash":
 			stream = _synth_tone(0.14, 1320.0, 1760.0, 0.35, false)
 		&"checkpoint":

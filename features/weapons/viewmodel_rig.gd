@@ -9,6 +9,8 @@ var _weapon_pivot: Node3D
 var _mesh_root: Node3D
 var _muzzle_flash: MeshInstance3D
 var _silencer_mesh: MeshInstance3D
+var _mag_mesh: MeshInstance3D
+var _mag_base_pos: Vector3 = Vector3.ZERO
 
 var _base_offset := Vector3(0.24, -0.22, -0.44)
 var _bob_phase: float = 0.0
@@ -57,6 +59,7 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 	for child: Node in _mesh_root.get_children():
 		child.queue_free()
 	_silencer_mesh = null
+	_mag_mesh = null
 
 	var primary_mat := StandardMaterial3D.new()
 	primary_mat.albedo_color = data.body_color
@@ -113,7 +116,11 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 			_add_box(Vector3(0.026, 0.026, barrel_len), Vector3(0.0, 0.015, -body_len * 0.8 - barrel_len * 0.3), dark_mat)
 			_add_box(Vector3(0.04, 0.11, 0.05), Vector3(0.0, -0.07, 0.02), dark_mat)
 			if not is_pistol:
-				_add_box(Vector3(0.038, 0.13, 0.055), Vector3(0.0, -0.08, -0.16), accent_mat if data.weapon_id == &"ak47" else dark_mat)
+				_mag_base_pos = Vector3(0.0, -0.08, -0.16)
+				_mag_mesh = _add_box(Vector3(0.038, 0.13, 0.055), _mag_base_pos, accent_mat if data.weapon_id == &"ak47" else dark_mat)
+			else:
+				_mag_base_pos = Vector3(0.0, -0.095, 0.02)
+				_mag_mesh = _add_box(Vector3(0.028, 0.08, 0.036), _mag_base_pos, dark_mat)
 			if data.has_zoom:
 				_add_box(Vector3(0.04, 0.04, 0.20), Vector3(0.0, 0.065, -0.14), dark_mat)
 			if data.has_silencer:
@@ -140,14 +147,48 @@ func add_look_sway(delta_xy: Vector2) -> void:
 	_sway_offset.x = clampf(_sway_offset.x - delta_xy.x * 0.00025, -0.035, 0.035)
 	_sway_offset.y = clampf(_sway_offset.y + delta_xy.y * 0.00025, -0.03, 0.03)
 
-func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_reloading: bool, is_scoped: bool) -> void:
+func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_reloading: bool, is_scoped: bool, reload_progress: float = 0.0) -> void:
 	visible = not is_scoped
 	_recoil_offset = lerpf(_recoil_offset, 0.0, minf(delta * 16.0, 1.0))
 	_recoil_pitch = lerpf(_recoil_pitch, 0.0, minf(delta * 14.0, 1.0))
 	_melee_offset = _melee_offset.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
 	_melee_rot = _melee_rot.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
 	_sway_offset = _sway_offset.lerp(Vector2.ZERO, minf(delta * 10.0, 1.0))
-	_reload_dip = lerpf(_reload_dip, -0.18 if is_reloading else 0.0, minf(delta * 10.0, 1.0))
+
+	# 3-phase procedural CS 1.6 reload animation (tilt + mag drop -> mag insert -> bolt rack)
+	var reload_pos := Vector3.ZERO
+	var reload_rot := Vector3.ZERO
+	if is_reloading:
+		var p: float = clampf(reload_progress, 0.0, 1.0)
+		var tilt_amt: float = sin(minf(p / 0.85, 1.0) * PI)
+		reload_pos = Vector3(-0.045 * tilt_amt, -0.095 * tilt_amt, 0.03 * tilt_amt)
+		reload_rot = Vector3(-0.28 * tilt_amt, 0.22 * tilt_amt, 0.52 * tilt_amt)
+		# Bolt/slide rack kick in final 25% of reload
+		if p > 0.72:
+			var rack: float = sin(((p - 0.72) / 0.28) * PI)
+			reload_pos.z += 0.065 * rack
+			reload_rot.x += 0.12 * rack
+		# Animate magazine ejecting down and reinserting
+		if _mag_mesh != null:
+			if p < 0.30:
+				var t_out: float = p / 0.30
+				_mag_mesh.visible = true
+				_mag_mesh.position = _mag_base_pos + Vector3(0.0, -0.18 * t_out, 0.02 * t_out)
+			elif p < 0.44:
+				_mag_mesh.visible = false
+			elif p < 0.72:
+				var t_in: float = (p - 0.44) / 0.28
+				_mag_mesh.visible = true
+				_mag_mesh.position = _mag_base_pos + Vector3(0.0, -0.18 * (1.0 - t_in), 0.02 * (1.0 - t_in))
+				if t_in > 0.85:
+					reload_pos.y += 0.02 * (1.0 - (t_in - 0.85) / 0.15)
+			else:
+				_mag_mesh.visible = true
+				_mag_mesh.position = _mag_base_pos
+	else:
+		if _mag_mesh != null:
+			_mag_mesh.visible = true
+			_mag_mesh.position = _mag_base_pos
 
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
@@ -162,12 +203,12 @@ func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_rel
 		bob_x = cos(_bob_phase) * 0.012 * speed_factor
 		bob_y = absf(sin(_bob_phase)) * 0.012 * speed_factor
 
-	_weapon_pivot.position = _base_offset + _melee_offset + Vector3(
+	_weapon_pivot.position = _base_offset + _melee_offset + reload_pos + Vector3(
 		_sway_offset.x + bob_x,
-		_sway_offset.y - bob_y + _reload_dip,
+		_sway_offset.y - bob_y,
 		_recoil_offset
 	)
-	_weapon_pivot.rotation = _melee_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, 0.0)
+	_weapon_pivot.rotation = _melee_rot + reload_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, 0.0)
 
 func _add_box(size: Vector3, offset: Vector3, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()

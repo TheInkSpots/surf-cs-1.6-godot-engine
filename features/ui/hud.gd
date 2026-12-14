@@ -27,7 +27,7 @@ var _toast_label: Label
 var _kill_feed_box: VBoxContainer
 var _crosshair_arms: Array[ColorRect] = []
 var _crosshair_root: Control
-var _scope_overlay: ColorRect
+var _scope_overlay: _SniperScopeOverlay
 var _damage_vignette: ColorRect
 var _underwater_tint: ColorRect
 var _hitmarker: Label
@@ -341,10 +341,9 @@ func _build_ui() -> void:
 	_damage_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_damage_vignette)
 
-	# Sniper scope overlay
-	_scope_overlay = ColorRect.new()
+	# Sniper scope overlay (circular black mask + CS 1.6 mil-dot crosshair)
+	_scope_overlay = _SniperScopeOverlay.new()
 	_scope_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_scope_overlay.color = Color(0.0, 0.0, 0.0, 0.55)
 	_scope_overlay.visible = false
 	_scope_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_scope_overlay)
@@ -652,3 +651,61 @@ class _TacticalRadar extends Control:
 			PackedVector2Array([c + Vector2(0, -6), c + Vector2(-4.5, 5), c + Vector2(4.5, 5)]),
 			Color(0.35, 1.0, 0.50)
 		)
+
+
+class _SniperScopeOverlay extends Control:
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		if w <= 1.0 or h <= 1.0:
+			return
+		var c := Vector2(w * 0.5, h * 0.5)
+		var r: float = minf(w, h) * 0.44
+		var black := Color(0.0, 0.0, 0.0, 1.0)
+
+		# Solid black rectangles outside the lens bounding box
+		draw_rect(Rect2(0.0, 0.0, maxf(c.x - r, 0.0), h), black)
+		draw_rect(Rect2(c.x + r, 0.0, maxf(w - (c.x + r), 0.0), h), black)
+		draw_rect(Rect2(c.x - r, 0.0, r * 2.0, maxf(c.y - r, 0.0)), black)
+		draw_rect(Rect2(c.x - r, c.y + r, r * 2.0, maxf(h - (c.y + r), 0.0)), black)
+
+		# 4 black corner masks between the circular lens and its bounding square
+		var segs: int = 24
+		var corners: Array[Vector2] = [
+			Vector2(c.x + r, c.y + r),
+			Vector2(c.x - r, c.y + r),
+			Vector2(c.x - r, c.y - r),
+			Vector2(c.x + r, c.y - r),
+		]
+		for q: int in range(4):
+			var pts := PackedVector2Array()
+			pts.append(corners[q])
+			var a0: float = float(q) * (PI * 0.5)
+			for i: int in range(segs + 1):
+				var ang: float = a0 + (float(i) / float(segs)) * (PI * 0.5)
+				pts.append(c + Vector2(cos(ang), sin(ang)) * r)
+			draw_colored_polygon(pts, black)
+
+		# Subtle lens edge vignette ring
+		draw_arc(c, r, 0.0, TAU, 72, Color(0.0, 0.0, 0.0, 0.92), 6.0, true)
+		draw_arc(c, r - 4.0, 0.0, TAU, 72, Color(0.04, 0.08, 0.06, 0.35), 4.0, true)
+
+		# Crisp CS 1.6 sniper crosshair + thicker outer posts + mil-dot ticks
+		var line_col := Color(0.02, 0.02, 0.02, 0.95)
+		draw_line(Vector2(c.x - r, c.y), Vector2(c.x + r, c.y), line_col, 1.5, true)
+		draw_line(Vector2(c.x, c.y - r), Vector2(c.x, c.y + r), line_col, 1.5, true)
+		var post_start: float = r * 0.42
+		draw_line(Vector2(c.x - r, c.y), Vector2(c.x - post_start, c.y), black, 4.0)
+		draw_line(Vector2(c.x + post_start, c.y), Vector2(c.x + r, c.y), black, 4.0)
+		draw_line(Vector2(c.x, c.y + post_start), Vector2(c.x, c.y + r), black, 4.0)
+		for step: int in range(1, 5):
+			var off: float = r * 0.085 * float(step)
+			draw_line(Vector2(c.x - off, c.y - 4.0), Vector2(c.x - off, c.y + 4.0), line_col, 1.4)
+			draw_line(Vector2(c.x + off, c.y - 4.0), Vector2(c.x + off, c.y + 4.0), line_col, 1.4)
+			draw_line(Vector2(c.x - 4.0, c.y + off), Vector2(c.x + 4.0, c.y + off), line_col, 1.4)
+			draw_line(Vector2(c.x - 4.0, c.y - off), Vector2(c.x + 4.0, c.y - off), line_col, 1.4)
+		draw_circle(c, 2.2, Color(0.95, 0.15, 0.12, 0.90))

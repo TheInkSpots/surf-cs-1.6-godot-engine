@@ -100,6 +100,11 @@ func get_max_speed_hu() -> float:
 func is_reloading() -> bool:
 	return _reload_timer > 0.0
 
+func get_reload_progress() -> float:
+	if _reload_timer <= 0.0 or active_weapon == null or active_weapon.reload_time <= 0.0:
+		return 0.0
+	return clampf(1.0 - (_reload_timer / active_weapon.reload_time), 0.0, 1.0)
+
 func is_scoped() -> bool:
 	return zoom_level > 0
 
@@ -152,6 +157,7 @@ func start_reload() -> void:
 	_reload_timer = active_weapon.reload_time
 	zoom_level = 0
 	fov_override_changed.emit(90.0)
+	sfx_requested.emit(&"reload_click")
 
 func toggle_secondary_action() -> void:
 	if active_weapon == null:
@@ -210,9 +216,9 @@ func step_weapons(
 			_burst_timer = 0.065
 			_execute_gun_shot(camera, world_root, viewmodel, horiz_speed_hu, on_ground)
 
-	# Handle C4 planting (Terrorist in BombTarget A/B holding fire with C4)
+	# Handle C4 planting (Terrorist in BombTarget A/B holding fire or E — works standing or crouched)
 	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.BOMB:
-		if fire_held and in_bomb_site != &"" and not is_c4_planted and on_ground:
+		if (fire_held or use_held) and in_bomb_site != &"" and not is_c4_planted and on_ground:
 			_plant_progress += dt
 			EventBus.bomb_status_changed.emit(&"planting", in_bomb_site, clampf(_plant_progress / C4_PLANT_DURATION, 0.0, 1.0), 0.0)
 			if _plant_progress >= C4_PLANT_DURATION:
@@ -424,6 +430,7 @@ func _fire_hitscan_ray(
 		var rb := collider as RigidBody3D
 		var hit_pos: Vector3 = res["position"]
 		var impulse_dir: Vector3 = (end_pos - origin).normalized()
+		BulletTracer.spawn_bullet_hole(rb, hit_pos, hit_normal)
 		prop_hit.emit(rb, base_damage, hit_pos, impulse_dir)
 	elif collider.has_method(&"receive_hitbox_shot"):
 		var hit_res: Dictionary = collider.receive_hitbox_shot(
@@ -439,6 +446,8 @@ func _fire_hitscan_ray(
 			var is_kill: bool = hit_res.get("killed", false)
 			EventBus.hitmarker_triggered.emit(is_hs, is_kill)
 			sfx_requested.emit(&"headshot" if is_hs else &"hitmarker")
+	elif world_root != null:
+		BulletTracer.spawn_bullet_hole(world_root, hit_point, hit_normal)
 
 func _throw_he_grenade(camera: Camera3D, world_root: Node3D) -> void:
 	if world_root == null:
@@ -461,6 +470,7 @@ func _finish_reload() -> void:
 	var take: int = mini(needed, st["reserve"])
 	st["clip"] += take
 	st["reserve"] -= take
+	sfx_requested.emit(&"reload_click")
 	_emit_weapon_hud()
 
 func _init_ammo(weapon_id: StringName) -> void:

@@ -311,22 +311,25 @@ func _physics_process(delta: float) -> void:
 		side_move = Input.get_axis(&"move_left", &"move_right")
 		jump_pressed = Input.is_action_pressed(&"jump")
 		jump_just = jump_just or Input.is_action_just_pressed(&"jump")
-		duck_held = Input.is_action_pressed(&"duck")
+		duck_held = Input.is_action_pressed(&"duck") or Input.is_key_pressed(KEY_CTRL)
 		walk_held = Input.is_action_pressed(&"walk")
-		fire_held = Input.is_action_pressed(&"fire_primary")
+		fire_held = Input.is_action_pressed(&"fire_primary") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+		# On macOS, Ctrl+Left-Click can report as Right-Click; allow it when crouched with C4
+		if duck_held and weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.BOMB:
+			fire_held = fire_held or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 		use_held = Input.is_action_pressed(&"use_action")
 
 	_scroll_jump_queued = false
 	if _ladder_jump_cooldown > 0.0:
 		_ladder_jump_cooldown = maxf(_ladder_jump_cooldown - delta, 0.0)
 
-	# Freeze horizontal movement and jumping while actively planting C4
+	# Freeze horizontal movement and jumping while actively planting C4 (crouching with Ctrl stays allowed)
 	var planting_lock: bool = (
 		weapon_system.is_planting()
 		or (
 			weapon_system.active_weapon != null
 			and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.BOMB
-			and fire_held
+			and (fire_held or use_held)
 			and in_bomb_site != &""
 			and not is_c4_planted_ref
 			and solver.on_ground
@@ -438,7 +441,8 @@ func _physics_process(delta: float) -> void:
 		solver.get_horizontal_speed_hu(),
 		solver.on_ground,
 		weapon_system.is_reloading(),
-		weapon_system.is_scoped()
+		weapon_system.is_scoped(),
+		weapon_system.get_reload_progress()
 	)
 
 	_hud_sync_accum += delta

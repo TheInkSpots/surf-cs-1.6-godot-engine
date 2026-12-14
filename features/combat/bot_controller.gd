@@ -479,6 +479,8 @@ func _fire_at_target() -> void:
 		elif col.has_method(&"apply_hit_damage"):
 			var hg: int = SourceConstants.HitGroup.HEAD if randf() < accuracy * 0.22 else SourceConstants.HitGroup.CHEST
 			col.apply_hit_damage(wdata.damage * 0.65, wdata.armor_ratio, hg, actor_id, display_name, team, weapon_id)
+		elif world_root != null:
+			BulletTracer.spawn_bullet_hole(col as Node3D if col is RigidBody3D else world_root, hit_pt, hit_n)
 
 func _compute_astar_path(nav_graph: Dictionary, start_pos: Vector3, goal_pos: Vector3) -> Array[Vector3]:
 	if nav_graph.is_empty():
