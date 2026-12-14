@@ -11,6 +11,7 @@ signal c4_planted(site: StringName, world_pos: Vector3)
 signal c4_defused()
 signal sfx_requested(sfx_id: StringName)
 signal shot_fired_world(origin: Vector3, radius_hu: float)
+signal prop_hit(rb: RigidBody3D, dmg: float, hit_pos: Vector3, impulse_dir: Vector3)
 
 var owner_id: int = 0
 var owner_name: String = "Player"
@@ -102,6 +103,46 @@ func is_reloading() -> bool:
 func is_scoped() -> bool:
 	return zoom_level > 0
 
+func is_planting() -> bool:
+	return _plant_progress > 0.0
+
+func has_c4() -> bool:
+	return slots.has(WeaponData.Slot.BOMB)
+
+func drop_active_weapon() -> Dictionary:
+	if active_weapon == null:
+		return {}
+	if active_slot != WeaponData.Slot.PRIMARY and active_slot != WeaponData.Slot.SECONDARY and active_slot != WeaponData.Slot.BOMB:
+		return {}
+	var wid: StringName = active_weapon.weapon_id
+	var st: Dictionary = ammo_state.get(wid, {"clip": 0, "reserve": 0})
+	var info := {"weapon_id": wid, "clip": int(st["clip"]), "reserve": int(st["reserve"]), "slot": active_slot}
+	slots.erase(active_slot)
+	_plant_progress = 0.0
+	_reload_timer = 0.0
+	if slots.has(WeaponData.Slot.PRIMARY):
+		equip_slot(WeaponData.Slot.PRIMARY)
+	elif slots.has(WeaponData.Slot.SECONDARY):
+		equip_slot(WeaponData.Slot.SECONDARY)
+	else:
+		equip_slot(WeaponData.Slot.MELEE)
+	return info
+
+func try_pickup_weapon(weapon_id: StringName, clip_amt: int, reserve_amt: int) -> bool:
+	var data: WeaponData = WeaponCatalog.get_weapon(weapon_id)
+	if data.slot == WeaponData.Slot.BOMB and owner_team != SourceConstants.Team.TERRORIST:
+		return false
+	if slots.has(data.slot):
+		return false
+	slots[data.slot] = weapon_id
+	ammo_state[weapon_id] = {"clip": clip_amt, "reserve": reserve_amt}
+	if data.slot == WeaponData.Slot.PRIMARY or active_slot == WeaponData.Slot.MELEE or active_slot == WeaponData.Slot.UTILITY:
+		equip_slot(data.slot)
+	else:
+		_emit_weapon_hud()
+	sfx_requested.emit(&"weapon_pickup")
+	return true
+
 func start_reload() -> void:
 	if active_weapon == null or active_weapon.clip_size <= 0 or _reload_timer > 0.0:
 		return
@@ -140,6 +181,7 @@ func step_weapons(
 	on_ground: bool,
 	fire_held: bool,
 	fire_just_pressed: bool,
+	secondary_just_pressed: bool,
 	use_held: bool,
 	in_bomb_site: StringName,
 	planted_c4_pos: Vector3,
@@ -177,7 +219,8 @@ func step_weapons(
 				_plant_progress = 0.0
 				slots.erase(WeaponData.Slot.BOMB)
 				c4_planted.emit(in_bomb_site, player_pos)
-				equip_slot(WeaponData.Slot.SECONDARY)
+				if not equip_slot(WeaponData.Slot.SECONDARY):
+					equip_slot(WeaponData.Slot.MELEE)
 		elif _plant_progress > 0.0:
 			_plant_progress = 0.0
 			EventBus.bomb_status_changed.emit(&"idle", &"", 0.0, 0.0)
@@ -200,6 +243,18 @@ func step_weapons(
 	if active_weapon == null or _reload_timer > 0.0 or _fire_cooldown > 0.0:
 		return
 
+	# Knife supports both LMB fast slash and RMB heavy stab (backstab instant kill)
+	if active_weapon.fire_kind == WeaponData.FireKind.MELEE:
+		if secondary_just_pressed:
+			_execute_melee_swing(camera, viewmodel, true)
+			_fire_cooldown = 1.0
+			return
+		elif fire_just_pressed or fire_held:
+			_execute_melee_swing(camera, viewmodel, false)
+			_fire_cooldown = active_weapon.fire_interval
+			return
+		return
+
 	var want_fire: bool = fire_held if active_weapon.automatic else fire_just_pressed
 	if not want_fire:
 		return
@@ -217,18 +272,18 @@ func step_weapons(
 				_fire_cooldown = active_weapon.fire_interval * 2.4
 			else:
 				_fire_cooldown = active_weapon.fire_interval
-		WeaponData.FireKind.MELEE:
-			_execute_melee_swing(camera, viewmodel)
-			_fire_cooldown = active_weapon.fire_interval
 		WeaponData.FireKind.GRENADE:
 			var st_g: Dictionary = ammo_state.get(&"hegrenade", {"clip": 0, "reserve": 0})
 			if st_g["clip"] > 0:
 				st_g["clip"] -= 1
 				_throw_he_grenade(camera, world_root)
 				_fire_cooldown = active_weapon.fire_interval
-				_emit_weapon_hud()
 				if st_g["clip"] <= 0:
-					equip_slot(WeaponData.Slot.SECONDARY)
+					slots.erase(WeaponData.Slot.GRENADE)
+					if not equip_slot(WeaponData.Slot.SECONDARY):
+						equip_slot(WeaponData.Slot.MELEE)
+				else:
+					_emit_weapon_hud()
 
 ## Post-raycast recoil ordering invariant:
 ## Executes hitscan raycast along pre-kick aim vector BEFORE applying camera recoil kick!
@@ -288,14 +343,54 @@ func _execute_gun_shot(camera: Camera3D, world_root: Node3D, viewmodel: Viewmode
 
 	_emit_weapon_hud()
 
-func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig) -> void:
+func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bool) -> void:
 	var space_state: PhysicsDirectSpaceState3D = camera.get_world_3d().direct_space_state
 	var origin: Vector3 = camera.global_position
-	var end_pos: Vector3 = origin + (-camera.global_transform.basis.z) * active_weapon.range_m
-	_fire_hitscan_ray(space_state, null, origin, origin, end_pos, active_weapon.damage, active_weapon.armor_ratio)
+	var fwd: Vector3 = -camera.global_transform.basis.z
+	var reach: float = 2.05 if is_stab else active_weapon.range_m
+	var end_pos: Vector3 = origin + fwd * reach
+
+	var query := PhysicsRayQueryParameters3D.create(origin, end_pos)
+	query.exclude = exclude_rids
+	query.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_HITBOX | SourceConstants.LAYER_PROPS
+	query.collide_with_areas = true
+	query.collide_with_bodies = true
+	var res: Dictionary = space_state.intersect_ray(query)
+
 	if viewmodel != null:
-		viewmodel.trigger_fire_kick(1.2, false)
-	sfx_requested.emit(&"knife_swing")
+		viewmodel.trigger_melee_anim(is_stab)
+
+	if res.is_empty():
+		sfx_requested.emit(&"knife_stab" if is_stab else &"knife_swing")
+		return
+
+	var collider: Object = res.get("collider")
+	if collider is RigidBody3D:
+		prop_hit.emit(collider as RigidBody3D, 50.0 if is_stab else 25.0, res["position"], fwd)
+		sfx_requested.emit(&"knife_hit_wall")
+	elif collider != null and collider.has_method(&"receive_hitbox_shot"):
+		var dmg: float = 65.0 if is_stab else active_weapon.damage
+		# CS 1.6 backstab check: attacker facing same horizontal direction as victim
+		if is_stab and collider is Node:
+			var owner_node: Node = (collider as Node).get("owner_actor")
+			if owner_node is Node3D:
+				var victim_fwd: Vector3 = -(owner_node as Node3D).global_transform.basis.z
+				var a_xz := Vector2(fwd.x, fwd.z).normalized()
+				var v_xz := Vector2(victim_fwd.x, victim_fwd.z).normalized()
+				if a_xz.dot(v_xz) > 0.35:
+					dmg = 180.0
+		var hit_res: Dictionary = collider.receive_hitbox_shot(
+			dmg, active_weapon.armor_ratio, owner_id, owner_name, owner_team, active_weapon.weapon_id
+		)
+		if hit_res.get("hit", false):
+			var is_hs: bool = hit_res.get("headshot", false)
+			var is_kill: bool = hit_res.get("killed", false)
+			EventBus.hitmarker_triggered.emit(is_hs, is_kill)
+			sfx_requested.emit(&"knife_hit_flesh")
+		else:
+			sfx_requested.emit(&"knife_stab" if is_stab else &"knife_swing")
+	else:
+		sfx_requested.emit(&"knife_hit_wall")
 
 func _fire_hitscan_ray(
 	space_state: PhysicsDirectSpaceState3D,
@@ -329,7 +424,7 @@ func _fire_hitscan_ray(
 		var rb := collider as RigidBody3D
 		var hit_pos: Vector3 = res["position"]
 		var impulse_dir: Vector3 = (end_pos - origin).normalized()
-		rb.apply_impulse(impulse_dir * (base_damage * 0.08), hit_pos - rb.global_position)
+		prop_hit.emit(rb, base_damage, hit_pos, impulse_dir)
 	elif collider.has_method(&"receive_hitbox_shot"):
 		var hit_res: Dictionary = collider.receive_hitbox_shot(
 			base_damage,

@@ -45,7 +45,7 @@ static func _ensure_initialized() -> void:
 	_register(_make(
 		&"deagle", "Desert Eagle", WeaponData.Slot.SECONDARY, WeaponData.FireKind.HITSCAN, &"pistols",
 		650, 300, 0, 250.0, 54.0, 0.93, 0.28, false, 1, 160.0, 7, 35, 2.2,
-		0.006, 0.048, 0.006, 3.2, 0.65, false, false, false, &"shot_rifle", Color(0.68, 0.70, 0.74)
+		0.006, 0.048, 0.006, 3.2, 0.65, false, false, false, &"shot_deagle", Color(0.68, 0.70, 0.74)
 	))
 
 	# --- SHOTGUNS (Slot 1) ---
@@ -59,7 +59,7 @@ static func _ensure_initialized() -> void:
 	var mp5 := _make(
 		&"mp5", "MP5 Navy", WeaponData.Slot.PRIMARY, WeaponData.FireKind.HITSCAN, &"smgs",
 		1500, 300, 0, 250.0, 26.0, 0.50, 0.08, true, 1, 130.0, 30, 120, 2.6,
-		0.012, 0.032, 0.012, 1.1, 0.45, false, false, false, &"shot_pistol", Color(0.15, 0.16, 0.18)
+		0.012, 0.032, 0.012, 1.1, 0.45, false, false, false, &"shot_smg", Color(0.15, 0.16, 0.18)
 	)
 	mp5.recoil_pattern = PackedVector2Array([
 		Vector2(0.0, 0.8), Vector2(0.1, 1.0), Vector2(-0.2, 1.1), Vector2(0.35, 1.1),
@@ -82,7 +82,7 @@ static func _ensure_initialized() -> void:
 	var ak47 := _make(
 		&"ak47", "AK-47", WeaponData.Slot.PRIMARY, WeaponData.FireKind.HITSCAN, &"rifles",
 		2500, 300, SourceConstants.Team.TERRORIST, 221.0, 36.0, 0.775, 0.0955, true, 1, 180.0, 30, 90, 2.5,
-		0.005, 0.055, 0.005, 2.1, 0.65, false, false, false, &"shot_rifle", Color(0.42, 0.26, 0.14)
+		0.005, 0.055, 0.005, 2.1, 0.65, false, false, false, &"shot_ak", Color(0.42, 0.26, 0.14)
 	)
 	ak47.recoil_pattern = PackedVector2Array([
 		Vector2(0.0, 1.4), Vector2(0.15, 1.9), Vector2(-0.2, 2.2), Vector2(0.4, 2.3),
@@ -94,7 +94,7 @@ static func _ensure_initialized() -> void:
 	var m4a1 := _make(
 		&"m4a1", "M4A1 Carbine", WeaponData.Slot.PRIMARY, WeaponData.FireKind.HITSCAN, &"rifles",
 		3100, 300, SourceConstants.Team.COUNTER_TERRORIST, 230.0, 33.0, 0.70, 0.0875, true, 1, 180.0, 30, 90, 3.0,
-		0.0045, 0.048, 0.0045, 1.65, 0.50, true, false, false, &"shot_rifle", Color(0.18, 0.19, 0.21)
+		0.0045, 0.048, 0.0045, 1.65, 0.50, true, false, false, &"shot_m4", Color(0.18, 0.19, 0.21)
 	)
 	m4a1.recoil_pattern = PackedVector2Array([
 		Vector2(0.0, 1.2), Vector2(-0.1, 1.5), Vector2(0.2, 1.7), Vector2(0.35, 1.6),
@@ -131,7 +131,7 @@ static func _ensure_initialized() -> void:
 	# --- MELEE (Slot 3) ---
 	_register(_make(
 		&"knife", "Tactical Knife", WeaponData.Slot.MELEE, WeaponData.FireKind.MELEE, &"melee",
-		0, 1500, 0, 250.0, 55.0, 0.85, 0.48, false, 1, 2.2, 0, 0, 0.0,
+		0, 1500, 0, 250.0, 30.0, 0.85, 0.40, false, 1, 2.35, 0, 0, 0.0,
 		0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, &"knife_swing", Color(0.72, 0.76, 0.80)
 	))
 

@@ -78,22 +78,26 @@ static func apply_radial_explosion(
 
 	return actor_hits
 
-## Applies Archimedes buoyancy force at submerged centroid so floating props self-right.
+## Applies CPhysicsFluidController Archimedes buoyancy at submerged centroid
+## with unconditionally stable implicit fluid drag (Source_Rapier_math_answer_v2.md §3.3).
 static func apply_buoyancy(
 	body: RigidBody3D,
 	water_surface_y: float,
 	body_half_height: float,
-	density_ratio: float = 1.45,
-	gravity_m: float = 15.24
+	density_ratio: float = 1.65,
+	gravity_m: float = 15.24,
+	dt: float = 0.01
 ) -> void:
 	var bottom_y: float = body.global_position.y - body_half_height
 	var top_y: float = body.global_position.y + body_half_height
 	if bottom_y >= water_surface_y:
 		return
+	body.sleeping = false
 	var submerged_h: float = clampf(water_surface_y - bottom_y, 0.0, top_y - bottom_y)
 	var f_sub: float = submerged_h / maxf(top_y - bottom_y, 0.001)
 	var buoy_force: float = body.mass * gravity_m * density_ratio * f_sub
 	var centroid_offset := Vector3(0.0, -body_half_height * (1.0 - f_sub) * 0.5, 0.0)
 	body.apply_force(Vector3.UP * buoy_force, centroid_offset)
-	body.linear_velocity *= (1.0 - 0.04 * f_sub)
-	body.angular_velocity *= (1.0 - 0.05 * f_sub)
+	# Implicit fluid drag: v_{t+dt} = v_t / (1 + c_drag * f_sub * dt)
+	body.linear_velocity = apply_implicit_damping(body.linear_velocity, Vector3.ZERO, 2.8 * f_sub, dt)
+	body.angular_velocity = apply_implicit_damping(body.angular_velocity, Vector3.ZERO, 3.2 * f_sub, dt)

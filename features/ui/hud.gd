@@ -29,14 +29,22 @@ var _crosshair_arms: Array[ColorRect] = []
 var _crosshair_root: Control
 var _scope_overlay: ColorRect
 var _damage_vignette: ColorRect
+var _underwater_tint: ColorRect
 var _hitmarker: Label
+var _death_recap_panel: PanelContainer
+var _death_recap_label: Label
 var _scoreboard_panel: PanelContainer
-var _scoreboard_text: Label
+var _scoreboard_title: Label
+var _scoreboard_ct_grid: GridContainer
+var _scoreboard_t_grid: GridContainer
+var _scoreboard_ct_hdr: Label
+var _scoreboard_t_hdr: Label
 var _radar: _TacticalRadar
 
 var _hitmarker_timer: float = 0.0
 var _banner_timer: float = 0.0
 var _toast_timer: float = 0.0
+var _death_recap_timer: float = 0.0
 var _damage_flash: float = 0.0
 var _peak_speed_hu: float = 0.0
 
@@ -68,6 +76,10 @@ func _process(delta: float) -> void:
 		_toast_timer -= delta
 		if _toast_timer <= 0.0:
 			_toast_label.visible = false
+	if _death_recap_timer > 0.0:
+		_death_recap_timer -= delta
+		if _death_recap_timer <= 0.0:
+			_death_recap_panel.visible = false
 	if _damage_flash > 0.0:
 		_damage_flash = maxf(_damage_flash - delta * 2.6, 0.0)
 		_damage_vignette.color.a = _damage_flash * 0.38
@@ -81,10 +93,62 @@ func show_banner(text: String, color: Color, duration: float = 3.5) -> void:
 	_round_banner.visible = true
 	_banner_timer = duration
 
-func set_scoreboard_visible(show_board: bool, rows_text: String = "") -> void:
+func update_water_hud(water_level: int) -> void:
+	if _underwater_tint != null:
+		_underwater_tint.visible = water_level >= 3
+	if water_level >= 2:
+		_surf_timer_label.text = "SWIMMING — [WASD] SWIM   |   [SPACE] RISE / JUMP LEDGE   |   [CTRL] DIVE"
+
+func set_scoreboard_visible(show_board: bool, data: Dictionary = {}) -> void:
 	_scoreboard_panel.visible = show_board
-	if show_board:
-		_scoreboard_text.text = rows_text
+	if not show_board or data.is_empty():
+		return
+	_scoreboard_title.text = "%s   —   CT %d  :  T %d" % [
+		String(data.get("map_title", "")),
+		int(data.get("ct_score", 0)),
+		int(data.get("t_score", 0)),
+	]
+	_scoreboard_ct_hdr.text = "COUNTER-TERRORISTS  (%d)" % int(data.get("ct_score", 0))
+	_scoreboard_t_hdr.text = "TERRORISTS  (%d)" % int(data.get("t_score", 0))
+	_populate_team_grid(_scoreboard_ct_grid, data.get("ct_rows", []), Color(0.45, 0.80, 1.0))
+	_populate_team_grid(_scoreboard_t_grid, data.get("t_rows", []), Color(1.0, 0.62, 0.35))
+
+func _populate_team_grid(grid: GridContainer, rows: Array, team_col: Color) -> void:
+	for c: Node in grid.get_children():
+		c.queue_free()
+	var headers: Array[String] = ["PLAYER", "K", "A", "D", "DMG", "$", "STATUS"]
+	for h: String in headers:
+		var hl := Label.new()
+		hl.text = h
+		hl.add_theme_font_size_override("font_size", 12)
+		hl.modulate = Color(0.65, 0.72, 0.80)
+		hl.size_flags_horizontal = Control.SIZE_EXPAND_FILL if h == "PLAYER" else Control.SIZE_SHRINK_CENTER
+		hl.custom_minimum_size = Vector2(180 if h == "PLAYER" else 56, 0)
+		hl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		grid.add_child(hl)
+	for row: Dictionary in rows:
+		var alive: bool = bool(row.get("alive", true))
+		var is_local: bool = bool(row.get("is_local", false))
+		var c4_tag: String = " [C4]" if bool(row.get("has_c4", false)) else ""
+		var col: Color = Color(1.0, 0.95, 0.45) if is_local else (team_col if alive else team_col.darkened(0.45))
+		var vals: Array[String] = [
+			String(row.get("name", "?")) + c4_tag,
+			str(int(row.get("kills", 0))),
+			str(int(row.get("assists", 0))),
+			str(int(row.get("deaths", 0))),
+			str(int(row.get("damage", 0))),
+			"$%d" % int(row.get("cash", 0)),
+			"ALIVE" if alive else "DEAD",
+		]
+		for i: int in range(vals.size()):
+			var lbl := Label.new()
+			lbl.text = vals[i]
+			lbl.add_theme_font_size_override("font_size", 14)
+			lbl.modulate = col
+			lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL if i == 0 else Control.SIZE_SHRINK_CENTER
+			lbl.custom_minimum_size = Vector2(180 if i == 0 else 56, 0)
+			lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			grid.add_child(lbl)
 
 func update_vehicle_hud(in_vehicle: bool, speed_kmh: float = 0.0, cam_mode: String = "CHASE") -> void:
 	_vehicle_panel.visible = in_vehicle
@@ -148,17 +212,58 @@ func _on_hitmarker(is_headshot: bool, is_kill: bool) -> void:
 	_hitmarker.modulate = Color(1.0, 0.2, 0.2) if (is_headshot or is_kill) else Color(1.0, 1.0, 1.0)
 	_hitmarker_timer = 0.16
 
-func _on_actor_killed(_kid: int, kname: String, _vid: int, vname: String, wid: StringName, hs: bool) -> void:
-	var lbl := Label.new()
-	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	var hs_tag: String = " [HS]" if hs else ""
-	lbl.text = "%s  [%s%s]  %s" % [kname, String(wid).to_upper(), hs_tag, vname]
-	lbl.add_theme_font_size_override("font_size", 15)
-	lbl.modulate = Color(1.0, 0.85, 0.45) if hs else Color(0.92, 0.94, 0.96)
-	_kill_feed_box.add_child(lbl)
-	if _kill_feed_box.get_child_count() > 5:
+func _on_actor_killed(kid: int, kname: String, vid: int, vname: String, wid: StringName, hs: bool, dmg_info: Dictionary) -> void:
+	var k_team: int = int(dmg_info.get("killer_team", 0))
+	var v_team: int = int(dmg_info.get("victim_team", 0))
+	var k_col: String = "#ff8a5b" if k_team == SourceConstants.Team.TERRORIST else "#69c4ff"
+	var v_col: String = "#ff8a5b" if v_team == SourceConstants.Team.TERRORIST else "#69c4ff"
+
+	var major_id: int = int(dmg_info.get("major_id", -1))
+	var major_name: String = String(dmg_info.get("major_name", ""))
+	var major_dmg: int = int(dmg_info.get("major_dmg", 0))
+	var minor_id: int = int(dmg_info.get("minor_id", -1))
+	var minor_name: String = String(dmg_info.get("minor_name", ""))
+	var minor_dmg: int = int(dmg_info.get("minor_dmg", 0))
+
+	var dmg_tags: PackedStringArray = PackedStringArray()
+	if major_id >= 0 and major_name != "":
+		dmg_tags.append("MAJ %s(%d)" % [major_name, major_dmg])
+	if minor_id >= 0 and minor_name != "":
+		dmg_tags.append("MIN %s(%d)" % [minor_name, minor_dmg])
+	var dmg_str: String = ("  [color=#b8c6d8]| %s[/color]" % " / ".join(dmg_tags)) if not dmg_tags.is_empty() else ""
+	var hs_tag: String = " [color=#ffd54f][HS][/color]" if hs else ""
+
+	var card := _make_card(Color(1.0, 0.78, 0.28, 0.85) if hs else Color(0.32, 0.42, 0.56, 0.75))
+	var rlbl := RichTextLabel.new()
+	rlbl.bbcode_enabled = true
+	rlbl.fit_content = true
+	rlbl.scroll_active = false
+	rlbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	rlbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rlbl.add_theme_font_size_override("normal_font_size", 13)
+	rlbl.text = "[right][color=%s]%s[/color]  [color=#e2e8f0][%s][/color]%s  [color=%s]%s[/color]%s[/right]" % [
+		k_col, kname, String(wid).to_upper(), hs_tag, v_col, vname, dmg_str
+	]
+	card.add_child(rlbl)
+	_kill_feed_box.add_child(card)
+	if _kill_feed_box.get_child_count() > 6:
 		_kill_feed_box.get_child(0).queue_free()
+	get_tree().create_timer(6.0).timeout.connect(func() -> void:
+		if is_instance_valid(card):
+			card.queue_free()
+	)
+
+	# Show Death Recap card when local player (actor_id == 0) is killed
+	if vid == 0:
+		var lines: PackedStringArray = PackedStringArray()
+		lines.append("ELIMINATED BY %s  [%s%s]" % [kname.to_upper(), String(wid).to_upper(), " HEADSHOT" if hs else ""])
+		if major_id >= 0 and major_name != "":
+			lines.append("MAJOR DAMAGE: %s (%d HP)" % [major_name, major_dmg])
+		if minor_id >= 0 and minor_name != "":
+			lines.append("MINOR DAMAGE: %s (%d HP)" % [minor_name, minor_dmg])
+		_death_recap_label.text = "\n".join(lines)
+		_death_recap_panel.visible = true
+		_death_recap_timer = 4.5
 
 func _on_bomb_status(state: StringName, site: StringName, progress: float, time_left: float) -> void:
 	match state:
@@ -221,6 +326,14 @@ func _make_card(accent: Color) -> PanelContainer:
 	return p
 
 func _build_ui() -> void:
+	# Underwater tint overlay
+	_underwater_tint = ColorRect.new()
+	_underwater_tint.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_underwater_tint.color = Color(0.06, 0.34, 0.48, 0.36)
+	_underwater_tint.visible = false
+	_underwater_tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_underwater_tint)
+
 	# Damage red flash overlay
 	_damage_vignette = ColorRect.new()
 	_damage_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -405,7 +518,7 @@ func _build_ui() -> void:
 	_ammo_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox_w.add_child(_ammo_bar)
 	var slots_hint := Label.new()
-	slots_hint.text = "[1]Prim [2]Pist [3]Knife [4]Grav [5]HE [6]C4"
+	slots_hint.text = "[1]Prim [2]Pist [3]Knife [4]Grav [5]HE [6]C4 [G]Drop"
 	slots_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	slots_hint.add_theme_font_size_override("font_size", 11)
 	slots_hint.modulate = Color(0.70, 0.76, 0.84)
@@ -415,25 +528,70 @@ func _build_ui() -> void:
 	# Top-right Kill Feed
 	_kill_feed_box = VBoxContainer.new()
 	_kill_feed_box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_kill_feed_box.offset_left = -360
+	_kill_feed_box.offset_left = -520
 	_kill_feed_box.offset_right = -16
 	_kill_feed_box.offset_top = 16
+	_kill_feed_box.add_theme_constant_override("separation", 4)
 	_kill_feed_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_kill_feed_box)
 
-	# Scoreboard Panel
-	_scoreboard_panel = _make_card(Color(0.35, 0.85, 1.0, 0.85))
+	# Death Recap Card (local player killed)
+	_death_recap_panel = _make_card(Color(1.0, 0.30, 0.26, 0.90))
+	_death_recap_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_death_recap_panel.offset_left = -250
+	_death_recap_panel.offset_right = 250
+	_death_recap_panel.offset_top = -188
+	_death_recap_panel.offset_bottom = -96
+	_death_recap_panel.visible = false
+	add_child(_death_recap_panel)
+	_death_recap_label = Label.new()
+	_death_recap_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_recap_label.add_theme_font_size_override("font_size", 15)
+	_death_recap_label.modulate = Color(1.0, 0.90, 0.85)
+	_death_recap_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_recap_panel.add_child(_death_recap_label)
+
+	# Advanced Split-Team Scoreboard Panel ([TAB] / [F3])
+	_scoreboard_panel = _make_card(Color(0.35, 0.85, 1.0, 0.88))
 	_scoreboard_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_scoreboard_panel.offset_left = -290
-	_scoreboard_panel.offset_right = 290
-	_scoreboard_panel.offset_top = -180
-	_scoreboard_panel.offset_bottom = 180
+	_scoreboard_panel.offset_left = -380
+	_scoreboard_panel.offset_right = 380
+	_scoreboard_panel.offset_top = -230
+	_scoreboard_panel.offset_bottom = 230
 	_scoreboard_panel.visible = false
 	add_child(_scoreboard_panel)
-	_scoreboard_text = Label.new()
-	_scoreboard_text.add_theme_font_size_override("font_size", 15)
-	_scoreboard_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_scoreboard_panel.add_child(_scoreboard_text)
+	var sb_vbox := VBoxContainer.new()
+	sb_vbox.add_theme_constant_override("separation", 8)
+	sb_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scoreboard_panel.add_child(sb_vbox)
+	_scoreboard_title = Label.new()
+	_scoreboard_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_scoreboard_title.add_theme_font_size_override("font_size", 18)
+	_scoreboard_title.modulate = Color(0.92, 0.96, 1.0)
+	_scoreboard_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_vbox.add_child(_scoreboard_title)
+
+	_scoreboard_ct_hdr = Label.new()
+	_scoreboard_ct_hdr.add_theme_font_size_override("font_size", 14)
+	_scoreboard_ct_hdr.modulate = Color(0.45, 0.80, 1.0)
+	_scoreboard_ct_hdr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_vbox.add_child(_scoreboard_ct_hdr)
+	_scoreboard_ct_grid = GridContainer.new()
+	_scoreboard_ct_grid.columns = 7
+	_scoreboard_ct_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_vbox.add_child(_scoreboard_ct_grid)
+
+	sb_vbox.add_child(HSeparator.new())
+
+	_scoreboard_t_hdr = Label.new()
+	_scoreboard_t_hdr.add_theme_font_size_override("font_size", 14)
+	_scoreboard_t_hdr.modulate = Color(1.0, 0.62, 0.35)
+	_scoreboard_t_hdr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_vbox.add_child(_scoreboard_t_hdr)
+	_scoreboard_t_grid = GridContainer.new()
+	_scoreboard_t_grid.columns = 7
+	_scoreboard_t_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_vbox.add_child(_scoreboard_t_grid)
 
 func _make_label(preset: Control.LayoutPreset, offset: Vector2, font_sz: int, color: Color) -> Label:
 	var lbl := Label.new()

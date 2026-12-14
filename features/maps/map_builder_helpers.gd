@@ -209,8 +209,11 @@ static func add_prop_crate(map: MapBase, pos_m: Vector3, size_m: float = 0.85, p
 	mi.mesh = bm
 	rb.add_child(mi)
 
+	rb.set_meta(&"prop_kind", &"crate")
+	rb.set_meta(&"prop_hp", 45.0)
+	rb.set_meta(&"prop_destroyed", false)
 	map.add_child(rb)
-	map.dynamic_props.append({"body": rb, "spawn": pos_m, "half_h": size_m * 0.5})
+	map.dynamic_props.append({"body": rb, "spawn": pos_m, "half_h": size_m * 0.5, "max_hp": 45.0, "kind": &"crate"})
 	return rb
 
 static func add_prop_barrel(map: MapBase, pos_m: Vector3) -> RigidBody3D:
@@ -238,8 +241,11 @@ static func add_prop_barrel(map: MapBase, pos_m: Vector3) -> RigidBody3D:
 	mi.mesh = cm
 	rb.add_child(mi)
 
+	rb.set_meta(&"prop_kind", &"barrel")
+	rb.set_meta(&"prop_hp", 35.0)
+	rb.set_meta(&"prop_destroyed", false)
 	map.add_child(rb)
-	map.dynamic_props.append({"body": rb, "spawn": pos_m, "half_h": 0.48})
+	map.dynamic_props.append({"body": rb, "spawn": pos_m, "half_h": 0.48, "max_hp": 35.0, "kind": &"barrel"})
 	return rb
 
 static func add_ladder(

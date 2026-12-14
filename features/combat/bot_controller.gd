@@ -9,6 +9,8 @@ extends CharacterBody3D
 ## - Visible bullet tracers + articulated RagdollActor handoff on death
 
 signal died_spawn_ragdoll(world_pos: Vector3, yaw: float, team_color: Color, vel_m: Vector3, impulse: Vector3)
+signal bot_c4_planted(site: StringName, world_pos: Vector3)
+signal bot_died_drop_c4(world_pos: Vector3)
 
 enum BotState {
 	PATROL = 0,
@@ -26,7 +28,12 @@ var armor: int = 100
 var has_helmet: bool = true
 var cash: int = EconomySystem.START_CASH
 var kills: int = 0
+var assists: int = 0
 var deaths: int = 0
+var damage_dealt: int = 0
+var damage_taken_by: Dictionary = {}
+var has_c4: bool = false
+var _bot_plant_progress: float = 0.0
 var accuracy: float = 0.55
 var weapon_id: StringName = &"m4a1"
 var spawn_protected_ref: bool = false
@@ -67,6 +74,8 @@ var _body_mat: StandardMaterial3D
 var _base_color: Color = Color(0.2, 0.35, 0.65)
 var _nameplate: Label3D
 var _hitbox_rids: Array[RID] = []
+var _shot_audio_pool: Array[AudioStreamPlayer3D] = []
+var _shot_audio_idx: int = 0
 
 func _ready() -> void:
 	collision_layer = SourceConstants.LAYER_PLAYER_HULL
@@ -83,6 +92,16 @@ func _ready() -> void:
 	add_child(_hull_shape)
 
 	_build_visuals_and_hitboxes()
+
+	for _i: int in range(2):
+		var ap := AudioStreamPlayer3D.new()
+		ap.position = Vector3(0.0, 1.2, 0.0)
+		ap.unit_size = 7.5
+		ap.max_distance = 65.0
+		ap.volume_db = -2.0
+		ap.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(ap)
+		_shot_audio_pool.append(ap)
 
 func setup_bot(id: int, bot_name: String, new_team: int, bot_accuracy: float, player_team: int) -> void:
 	actor_id = id
@@ -118,6 +137,9 @@ func respawn_at(pos: Vector3, start_yaw: float) -> void:
 	health = 100
 	armor = 100
 	has_helmet = true
+	has_c4 = false
+	_bot_plant_progress = 0.0
+	damage_taken_by.clear()
 	_state = BotState.ADVANCE_SITE
 	_path.clear()
 	_path_index = 0
@@ -135,7 +157,7 @@ func respawn_at(pos: Vector3, start_yaw: float) -> void:
 		if child is HitboxZone:
 			(child as HitboxZone).monitorable = true
 
-func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective_pos: Vector3) -> void:
+func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective_pos: Vector3, c4_site: StringName = &"", is_c4_planted: bool = false) -> void:
 	if not is_alive:
 		return
 
@@ -144,6 +166,20 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 		_hit_flash_timer -= dt
 		if _hit_flash_timer <= 0.0 and _body_mat != null:
 			_body_mat.emission_enabled = false
+
+	# If carrying C4 at bomb site with no immediate enemy, stop and plant C4
+	if has_c4 and team == SourceConstants.Team.TERRORIST and not is_c4_planted and c4_site != &"":
+		if global_position.distance_to(objective_pos) <= 4.2:
+			_bot_plant_progress += dt
+			_solver.velocity_hu.x = 0.0
+			_solver.velocity_hu.z = 0.0
+			if _bot_plant_progress >= WeaponSystem.C4_PLANT_DURATION:
+				_bot_plant_progress = 0.0
+				has_c4 = false
+				bot_c4_planted.emit(c4_site, global_position)
+			return
+		else:
+			_bot_plant_progress = 0.0
 
 	_think_timer -= dt
 
@@ -300,7 +336,14 @@ func apply_hit_damage(
 		armor = maxi(armor - int(ceil((dmg - new_dmg) * 0.5)), 0)
 		dmg = new_dmg
 
-	health = maxi(health - int(round(dmg)), 0)
+	var actual_dmg: int = mini(health, int(round(dmg)))
+	health = maxi(health - actual_dmg, 0)
+	if actual_dmg > 0 and attacker_id != actor_id:
+		var rec: Dictionary = damage_taken_by.get(attacker_id, {"name": attacker_name, "dmg": 0})
+		rec["dmg"] = int(rec["dmg"]) + actual_dmg
+		rec["name"] = attacker_name
+		damage_taken_by[attacker_id] = rec
+		EventBus.damage_dealt.emit(attacker_id, actor_id, actual_dmg)
 	if _body_mat != null:
 		_body_mat.emission_enabled = true
 		_body_mat.emission = Color(1.0, 0.15, 0.12)
@@ -316,11 +359,16 @@ func apply_hit_damage(
 		for child: Node in get_children():
 			if child is HitboxZone:
 				(child as HitboxZone).monitorable = false
+		if has_c4:
+			has_c4 = false
+			_bot_plant_progress = 0.0
+			bot_died_drop_c4.emit(global_position + Vector3(0.0, 0.45, 0.0))
 		var vel_m: Vector3 = SourceConstants.hu_vec_to_m(_solver.velocity_hu)
 		var imp: Vector3 = _last_hit_impulse if _last_hit_impulse.length_squared() > 1.0 else Vector3(randf_range(-40, 40), 55.0, randf_range(-40, 40))
 		_last_hit_impulse = Vector3.ZERO
 		died_spawn_ragdoll.emit(global_position, _yaw, _base_color, vel_m, imp)
-		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, w_id, is_hs)
+		var summary: Dictionary = EventBus.summarize_damage_ledger(damage_taken_by, attacker_team, team)
+		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, w_id, is_hs, summary)
 
 	return {"hit": true, "headshot": is_hs, "killed": killed}
 
@@ -384,6 +432,12 @@ func _find_best_visible_enemy(enemies: Array[Node3D]) -> Node3D:
 
 func _fire_at_target() -> void:
 	var wdata: WeaponData = WeaponCatalog.get_weapon(weapon_id)
+	if not _shot_audio_pool.is_empty():
+		var ap: AudioStreamPlayer3D = _shot_audio_pool[_shot_audio_idx]
+		_shot_audio_idx = (_shot_audio_idx + 1) % _shot_audio_pool.size()
+		ap.stream = ProceduralAudio.get_sfx(wdata.sfx_id)
+		ap.pitch_scale = randf_range(0.94, 1.06)
+		ap.play()
 	if _burst_shots_left <= 0:
 		_burst_shots_left = 1 if not wdata.automatic else randi_range(2, 4)
 	_burst_shots_left -= 1

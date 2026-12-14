@@ -14,6 +14,8 @@ var _base_offset := Vector3(0.24, -0.22, -0.44)
 var _bob_phase: float = 0.0
 var _recoil_offset: float = 0.0
 var _recoil_pitch: float = 0.0
+var _melee_offset: Vector3 = Vector3.ZERO
+var _melee_rot: Vector3 = Vector3.ZERO
 var _sway_offset: Vector2 = Vector2.ZERO
 var _reload_dip: float = 0.0
 var _flash_timer: float = 0.0
@@ -126,6 +128,14 @@ func trigger_fire_kick(strength: float, show_flash: bool) -> void:
 		_flash_timer = 0.045
 		_muzzle_flash.visible = true
 
+func trigger_melee_anim(is_stab: bool) -> void:
+	if is_stab:
+		_melee_offset = Vector3(-0.04, 0.02, -0.22)
+		_melee_rot = Vector3(-0.28, 0.12, 0.08)
+	else:
+		_melee_offset = Vector3(-0.16, -0.04, -0.10)
+		_melee_rot = Vector3(-0.12, 0.72, -0.45)
+
 func add_look_sway(delta_xy: Vector2) -> void:
 	_sway_offset.x = clampf(_sway_offset.x - delta_xy.x * 0.00025, -0.035, 0.035)
 	_sway_offset.y = clampf(_sway_offset.y + delta_xy.y * 0.00025, -0.03, 0.03)
@@ -134,6 +144,8 @@ func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_rel
 	visible = not is_scoped
 	_recoil_offset = lerpf(_recoil_offset, 0.0, minf(delta * 16.0, 1.0))
 	_recoil_pitch = lerpf(_recoil_pitch, 0.0, minf(delta * 14.0, 1.0))
+	_melee_offset = _melee_offset.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
+	_melee_rot = _melee_rot.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
 	_sway_offset = _sway_offset.lerp(Vector2.ZERO, minf(delta * 10.0, 1.0))
 	_reload_dip = lerpf(_reload_dip, -0.18 if is_reloading else 0.0, minf(delta * 10.0, 1.0))
 
@@ -150,12 +162,12 @@ func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_rel
 		bob_x = cos(_bob_phase) * 0.012 * speed_factor
 		bob_y = absf(sin(_bob_phase)) * 0.012 * speed_factor
 
-	_weapon_pivot.position = _base_offset + Vector3(
+	_weapon_pivot.position = _base_offset + _melee_offset + Vector3(
 		_sway_offset.x + bob_x,
 		_sway_offset.y - bob_y + _reload_dip,
 		_recoil_offset
 	)
-	_weapon_pivot.rotation = Vector3(_recoil_pitch, -_sway_offset.x * 1.6, 0.0)
+	_weapon_pivot.rotation = _melee_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, 0.0)
 
 func _add_box(size: Vector3, offset: Vector3, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()

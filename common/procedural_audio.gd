@@ -15,17 +15,31 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 	var stream: AudioStreamWAV
 	match sfx_id:
 		&"shot_rifle":
-			stream = _synth_gunshot(0.18, 160.0, 0.85, 1.0)
+			stream = _synth_gunshot(0.19, 155.0, 0.85, 1.0, 0.55)
+		&"shot_ak":
+			stream = _synth_gunshot(0.22, 130.0, 0.92, 1.15, 0.45)
+		&"shot_m4":
+			stream = _synth_gunshot(0.16, 195.0, 0.78, 0.9, 0.65)
+		&"shot_smg":
+			stream = _synth_gunshot(0.11, 280.0, 0.65, 0.7, 0.72)
+		&"shot_deagle":
+			stream = _synth_gunshot(0.26, 115.0, 0.96, 1.25, 0.48)
 		&"shot_awp":
-			stream = _synth_gunshot(0.36, 95.0, 1.0, 1.4)
+			stream = _synth_gunshot(0.38, 88.0, 1.0, 1.45, 0.38)
 		&"shot_pistol":
-			stream = _synth_gunshot(0.13, 240.0, 0.7, 0.85)
+			stream = _synth_gunshot(0.13, 250.0, 0.70, 0.82, 0.68)
 		&"shot_silenced":
-			stream = _synth_gunshot(0.09, 520.0, 0.35, 0.45)
+			stream = _synth_gunshot(0.085, 560.0, 0.32, 0.42, 0.80)
 		&"shot_shotgun":
-			stream = _synth_gunshot(0.28, 110.0, 0.95, 1.25)
+			stream = _synth_gunshot(0.30, 102.0, 0.98, 1.30, 0.40)
 		&"knife_swing":
-			stream = _synth_tone(0.11, 420.0, 180.0, 0.35, true)
+			stream = _synth_tone(0.10, 520.0, 210.0, 0.28, true)
+		&"knife_stab":
+			stream = _synth_tone(0.14, 340.0, 130.0, 0.42, true)
+		&"knife_hit_flesh":
+			stream = _synth_gunshot(0.09, 140.0, 0.55, 0.55, 0.35)
+		&"knife_hit_wall":
+			stream = _synth_tone(0.08, 1400.0, 620.0, 0.40, true)
 		&"hitmarker":
 			stream = _synth_tone(0.055, 1650.0, 950.0, 0.45, false)
 		&"headshot":
@@ -33,19 +47,29 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 		&"c4_beep":
 			stream = _synth_tone(0.08, 3100.0, 3100.0, 0.4, false)
 		&"explosion":
-			stream = _synth_gunshot(0.75, 48.0, 1.0, 1.85)
+			stream = _synth_gunshot(0.75, 48.0, 1.0, 1.85, 0.25)
+		&"prop_break":
+			stream = _synth_gunshot(0.20, 180.0, 0.75, 0.85, 0.60)
+		&"water_splash":
+			stream = _synth_splash(0.24, 91)
+		&"weapon_pickup":
+			stream = _synth_tone(0.08, 620.0, 980.0, 0.25, false)
 		&"cash":
 			stream = _synth_tone(0.14, 1320.0, 1760.0, 0.35, false)
 		&"checkpoint":
 			stream = _synth_tone(0.12, 880.0, 1320.0, 0.35, false)
 		&"step_concrete":
-			stream = _synth_footstep(0.075, 145.0, 0.38, 11)
+			stream = _synth_footstep(0.052, 210.0, 0.30, 11, false)
+		&"step_concrete_2":
+			stream = _synth_footstep(0.048, 235.0, 0.28, 19, false)
 		&"step_sand":
-			stream = _synth_footstep(0.09, 115.0, 0.55, 29)
+			stream = _synth_footstep(0.072, 160.0, 0.36, 29, true)
+		&"step_sand_2":
+			stream = _synth_footstep(0.068, 175.0, 0.34, 37, true)
 		&"step_ladder":
-			stream = _synth_tone(0.065, 680.0, 390.0, 0.28, true)
+			stream = _synth_tone(0.055, 720.0, 420.0, 0.20, true)
 		&"jump_land":
-			stream = _synth_footstep(0.11, 88.0, 0.62, 47)
+			stream = _synth_footstep(0.085, 120.0, 0.42, 47, false)
 		&"gravgun_grab":
 			stream = _synth_tone(0.14, 260.0, 520.0, 0.32, false)
 		&"boost_whoosh":
@@ -56,22 +80,50 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 	_cache[sfx_id] = stream
 	return stream
 
-static func _synth_gunshot(duration: float, punch_hz: float, noise_amp: float, decay_scale: float) -> AudioStreamWAV:
+static func _synth_gunshot(duration: float, punch_hz: float, noise_amp: float, decay_scale: float, brightness: float = 0.5) -> AudioStreamWAV:
 	var count: int = int(SAMPLE_RATE * duration)
 	var data := PackedByteArray()
 	data.resize(count * 2)
 	var rng := RandomNumberGenerator.new()
-	rng.seed = int(punch_hz * 100.0)
+	rng.seed = int(punch_hz * 100.0) + int(brightness * 997.0)
+	var lp: float = 0.0
 	for i: int in range(count):
 		var t: float = float(i) / float(SAMPLE_RATE)
-		var env: float = exp(-t * 18.0 / decay_scale)
-		var punch: float = sin(TAU * punch_hz * t * exp(-t * 6.0)) * 0.65
-		var noise: float = rng.randf_range(-1.0, 1.0) * noise_amp
-		var sample: float = clampf((punch + noise) * env, -1.0, 1.0)
+		var crack_env: float = exp(-t * 75.0)
+		var env: float = exp(-t * 14.0 / decay_scale)
+		var punch: float = sin(TAU * punch_hz * t * exp(-t * 6.5)) * 0.72
+		var raw: float = rng.randf_range(-1.0, 1.0)
+		lp = lp * (1.0 - brightness * 0.55) + raw * (brightness * 0.55)
+		var crack: float = raw * crack_env * 0.85
+		var body_noise: float = lp * noise_amp * env * 1.1
+		var sample: float = tanh((punch * env + body_noise + crack) * 1.35)
+		data.encode_s16(i * 2, int(clampf(sample, -1.0, 1.0) * 32767.0))
+	return _wrap_wav(data)
+
+static func _synth_footstep(duration: float, tap_hz: float, grit_amp: float, seed_val: int, sandy: bool) -> AudioStreamWAV:
+	var count: int = int(SAMPLE_RATE * duration)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var lp: float = 0.0
+	var prev_lp: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var attack: float = minf(t / 0.004, 1.0)
+		var decay: float = exp(-t * (42.0 if sandy else 62.0))
+		var env: float = attack * decay
+		var tap: float = sin(TAU * tap_hz * t * exp(-t * 18.0)) * (0.18 if sandy else 0.24)
+		var raw_noise: float = rng.randf_range(-1.0, 1.0)
+		lp = lp * 0.55 + raw_noise * 0.45
+		var hp_grit: float = lp - prev_lp * 0.65
+		prev_lp = lp
+		var grit: float = (lp * 0.5 + hp_grit * 0.5) if sandy else hp_grit
+		var sample: float = clampf((tap + grit * grit_amp) * env * 0.58, -1.0, 1.0)
 		data.encode_s16(i * 2, int(sample * 32767.0))
 	return _wrap_wav(data)
 
-static func _synth_footstep(duration: float, thump_hz: float, grit_amp: float, seed_val: int) -> AudioStreamWAV:
+static func _synth_splash(duration: float, seed_val: int) -> AudioStreamWAV:
 	var count: int = int(SAMPLE_RATE * duration)
 	var data := PackedByteArray()
 	data.resize(count * 2)
@@ -80,11 +132,11 @@ static func _synth_footstep(duration: float, thump_hz: float, grit_amp: float, s
 	var lp: float = 0.0
 	for i: int in range(count):
 		var t: float = float(i) / float(SAMPLE_RATE)
-		var env: float = exp(-t * 36.0)
-		var thump: float = sin(TAU * thump_hz * t * exp(-t * 12.0)) * 0.45
-		var raw_noise: float = rng.randf_range(-1.0, 1.0)
-		lp = lp * 0.72 + raw_noise * 0.28
-		var sample: float = clampf((thump + lp * grit_amp) * env * 0.75, -1.0, 1.0)
+		var env: float = minf(t / 0.015, 1.0) * exp(-t * 11.0)
+		var raw: float = rng.randf_range(-1.0, 1.0)
+		lp = lp * 0.62 + raw * 0.38
+		var bubble: float = sin(TAU * (320.0 + 180.0 * sin(t * 45.0)) * t) * 0.14
+		var sample: float = clampf((lp * 0.55 + bubble) * env, -1.0, 1.0)
 		data.encode_s16(i * 2, int(sample * 32767.0))
 	return _wrap_wav(data)
 

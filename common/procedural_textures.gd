@@ -37,9 +37,13 @@ static func get_material(mat_id: StringName) -> StandardMaterial3D:
 			mat.uv1_scale = Vector3(0.35, 0.35, 0.35)
 		&"surf_booster":
 			mat.albedo_texture = _make_chevron_texture(Color(0.12, 0.55, 0.25), Color(0.35, 0.98, 0.52), 128)
+			mat.albedo_color = Color(1.0, 1.0, 1.0, 0.32)
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 			mat.emission_enabled = true
 			mat.emission = Color(0.12, 0.72, 0.32)
-			mat.emission_energy_multiplier = 0.6
+			mat.emission_energy_multiplier = 0.35
 			mat.roughness = 0.3
 			mat.uv1_triplanar = true
 			mat.uv1_scale = Vector3(0.5, 0.5, 0.5)
@@ -95,8 +99,9 @@ static func get_material(mat_id: StringName) -> StandardMaterial3D:
 			mat.roughness = 0.45
 			mat.metallic = 0.55
 		&"water":
-			mat.albedo_color = Color(0.10, 0.48, 0.68, 0.58)
+			mat.albedo_color = Color(0.10, 0.48, 0.68, 0.54)
 			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 			mat.roughness = 0.12
 		_:
 			mat.albedo_color = Color(0.6, 0.6, 0.6)

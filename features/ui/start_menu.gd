@@ -92,130 +92,162 @@ func _on_launch_pressed() -> void:
 func _build_ui() -> void:
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.05, 0.07, 0.11, 0.92)
+	bg.color = Color(0.04, 0.06, 0.10, 0.93)
 	add_child(bg)
 
 	var panel := PanelContainer.new()
 	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.offset_left = -360
-	panel.offset_right = 360
-	panel.offset_top = -300
-	panel.offset_bottom = 300
+	panel.offset_left = -440
+	panel.offset_right = 440
+	panel.offset_top = -285
+	panel.offset_bottom = 285
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.09, 0.12, 0.17, 0.96)
-	sb.border_color = Color(0.24, 0.65, 0.88, 0.85)
+	sb.bg_color = Color(0.08, 0.11, 0.16, 0.97)
+	sb.border_color = Color(0.24, 0.68, 0.92, 0.88)
 	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(8)
+	sb.set_corner_radius_all(10)
 	sb.set_content_margin_all(20)
 	panel.add_theme_stylebox_override("panel", sb)
 	add_child(panel)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(vbox)
+	var root_vbox := VBoxContainer.new()
+	root_vbox.add_theme_constant_override("separation", 12)
+	panel.add_child(root_vbox)
 
 	var title := Label.new()
-	title.text = "CS 1.6 SURF & DE_DUST2 — GODOT 4.8+ SOURCE/RAPIER ENGINE"
+	title.text = "CS 1.6 SURF & DE_DUST2"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 21)
+	title.add_theme_font_size_override("font_size", 24)
 	title.modulate = Color(0.38, 0.92, 1.0)
-	vbox.add_child(title)
+	root_vbox.add_child(title)
 
-	# --- Map Selection ---
+	var subtitle := Label.new()
+	subtitle.text = "Source/Rapier 100 Hz Movement  •  Tactical Bomb Defusal  •  VPhysics Sandbox"
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.add_theme_font_size_override("font_size", 13)
+	subtitle.modulate = Color(0.68, 0.76, 0.86)
+	root_vbox.add_child(subtitle)
+
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 18)
+	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root_vbox.add_child(cols)
+
+	# --- Left Column: Map Cards + Team Selector ---
+	var left_col := VBoxContainer.new()
+	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_col.add_theme_constant_override("separation", 8)
+	cols.add_child(left_col)
+
 	var map_hdr := Label.new()
 	map_hdr.text = "1. SELECT MAP"
 	map_hdr.modulate = Color(1.0, 0.85, 0.35)
-	vbox.add_child(map_hdr)
+	left_col.add_child(map_hdr)
 
-	var map_row := HBoxContainer.new()
-	map_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(map_row)
 	for mid: StringName in [&"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2"]:
 		var btn := Button.new()
 		btn.text = MAP_INFO[mid]["label"]
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 38)
 		btn.pressed.connect(_select_map.bind(mid))
-		map_row.add_child(btn)
+		left_col.add_child(btn)
 		_map_buttons[mid] = btn
 
 	_map_desc_label = Label.new()
 	_map_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_map_desc_label.custom_minimum_size = Vector2(0, 68)
 	_map_desc_label.modulate = Color(0.78, 0.84, 0.90)
-	vbox.add_child(_map_desc_label)
+	left_col.add_child(_map_desc_label)
 
-	# --- Team & Mode ---
+	var team_hdr := Label.new()
+	team_hdr.text = "2. SELECT TEAM"
+	team_hdr.modulate = Color(1.0, 0.85, 0.35)
+	left_col.add_child(team_hdr)
+
 	var team_row := HBoxContainer.new()
 	team_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(team_row)
+	left_col.add_child(team_row)
 	_t_btn = Button.new()
-	_t_btn.text = "Join Terrorists (T)"
+	_t_btn.text = "Terrorists (T)"
+	_t_btn.custom_minimum_size = Vector2(0, 38)
 	_t_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_t_btn.pressed.connect(_select_team.bind(SourceConstants.Team.TERRORIST))
 	team_row.add_child(_t_btn)
 	_ct_btn = Button.new()
-	_ct_btn.text = "Join Counter-Terrorists (CT)"
+	_ct_btn.text = "Counter-Terrorists (CT)"
+	_ct_btn.custom_minimum_size = Vector2(0, 38)
 	_ct_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ct_btn.pressed.connect(_select_team.bind(SourceConstants.Team.COUNTER_TERRORIST))
 	team_row.add_child(_ct_btn)
 
-	# --- Bots & Single-Player Options ---
-	var opt_row := HBoxContainer.new()
-	opt_row.add_theme_constant_override("separation", 14)
-	vbox.add_child(opt_row)
+	# --- Right Column: Bots, Physics & Controls ---
+	var right_col := VBoxContainer.new()
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.add_theme_constant_override("separation", 8)
+	cols.add_child(right_col)
+
+	var match_hdr := Label.new()
+	match_hdr.text = "3. MATCH & BOTS"
+	match_hdr.modulate = Color(1.0, 0.85, 0.35)
+	right_col.add_child(match_hdr)
+
 	_bots_check = CheckBox.new()
 	_bots_check.text = "Enable Bots"
-	opt_row.add_child(_bots_check)
+	right_col.add_child(_bots_check)
 	_sp_restart_check = CheckBox.new()
 	_sp_restart_check.text = "Single-Player: Auto-Restart on Death"
 	_sp_restart_check.button_pressed = true
-	opt_row.add_child(_sp_restart_check)
+	right_col.add_child(_sp_restart_check)
 
 	var bot_row := HBoxContainer.new()
-	bot_row.add_theme_constant_override("separation", 10)
-	vbox.add_child(bot_row)
+	bot_row.add_theme_constant_override("separation", 8)
+	right_col.add_child(bot_row)
 	bot_row.add_child(_make_lbl("T Bots:"))
 	_t_bots_spin = _make_spin(0, 7, 3, 1)
 	bot_row.add_child(_t_bots_spin)
 	bot_row.add_child(_make_lbl("CT Bots:"))
 	_ct_bots_spin = _make_spin(0, 7, 4, 1)
 	bot_row.add_child(_ct_bots_spin)
-	_acc_val_label = _make_lbl("Bot Accuracy: 55%")
-	bot_row.add_child(_acc_val_label)
 
+	_acc_val_label = _make_lbl("Bot Accuracy: 55%")
+	right_col.add_child(_acc_val_label)
 	_acc_slider = HSlider.new()
 	_acc_slider.min_value = 10.0
 	_acc_slider.max_value = 100.0
 	_acc_slider.step = 5.0
 	_acc_slider.value = 55.0
 	_acc_slider.value_changed.connect(func(v: float) -> void: _acc_val_label.text = "Bot Accuracy: %d%%" % int(v))
-	vbox.add_child(_acc_slider)
+	right_col.add_child(_acc_slider)
 
-	# --- Source Physics ConVars ---
 	var phys_hdr := Label.new()
-	phys_hdr.text = "2. SOURCE PHYSICS VARIABLES & CONTROLS"
+	phys_hdr.text = "4. SOURCE PHYSICS & CONTROLS"
 	phys_hdr.modulate = Color(1.0, 0.85, 0.35)
-	vbox.add_child(phys_hdr)
+	right_col.add_child(phys_hdr)
 
 	var phys_row := HBoxContainer.new()
-	phys_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(phys_row)
+	phys_row.add_theme_constant_override("separation", 6)
+	right_col.add_child(phys_row)
 	phys_row.add_child(_make_lbl("airaccel:"))
 	_airaccel_spin = _make_spin(10, 1000, 150, 10)
 	phys_row.add_child(_airaccel_spin)
 	phys_row.add_child(_make_lbl("maxvel:"))
 	_maxvel_spin = _make_spin(1000, 10000, 5000, 250)
 	phys_row.add_child(_maxvel_spin)
-	phys_row.add_child(_make_lbl("gravity:"))
+
+	var grav_row := HBoxContainer.new()
+	grav_row.add_theme_constant_override("separation", 8)
+	right_col.add_child(grav_row)
+	grav_row.add_child(_make_lbl("gravity:"))
 	_gravity_spin = _make_spin(200, 1600, 800, 50)
-	phys_row.add_child(_gravity_spin)
+	grav_row.add_child(_gravity_spin)
+	grav_row.add_child(_make_lbl("FOV:"))
+	_fov_spin = _make_spin(75, 115, 90, 1)
+	grav_row.add_child(_fov_spin)
 
 	var cam_row := HBoxContainer.new()
-	cam_row.add_theme_constant_override("separation", 10)
-	vbox.add_child(cam_row)
-	cam_row.add_child(_make_lbl("FOV:"))
-	_fov_spin = _make_spin(75, 115, 90, 1)
-	cam_row.add_child(_fov_spin)
-	cam_row.add_child(_make_lbl("Mouse Sensitivity:"))
+	cam_row.add_theme_constant_override("separation", 8)
+	right_col.add_child(cam_row)
+	cam_row.add_child(_make_lbl("Sensitivity:"))
 	_sens_slider = HSlider.new()
 	_sens_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sens_slider.min_value = 0.5
@@ -224,14 +256,26 @@ func _build_ui() -> void:
 	_sens_slider.value = 2.2
 	cam_row.add_child(_sens_slider)
 
-	# --- Launch Button ---
+	# --- Footer: Launch + Quit ---
+	var foot_row := HBoxContainer.new()
+	foot_row.add_theme_constant_override("separation", 12)
+	root_vbox.add_child(foot_row)
 	var launch_btn := Button.new()
 	launch_btn.text = "PLAY / LAUNCH MAP"
+	launch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	launch_btn.custom_minimum_size = Vector2(0, 46)
 	launch_btn.add_theme_font_size_override("font_size", 19)
 	launch_btn.modulate = Color(0.35, 1.0, 0.55)
 	launch_btn.pressed.connect(_on_launch_pressed)
-	vbox.add_child(launch_btn)
+	foot_row.add_child(launch_btn)
+
+	var quit_btn := Button.new()
+	quit_btn.text = "QUIT"
+	quit_btn.custom_minimum_size = Vector2(110, 46)
+	quit_btn.add_theme_font_size_override("font_size", 16)
+	quit_btn.modulate = Color(1.0, 0.45, 0.40)
+	quit_btn.pressed.connect(func() -> void: get_tree().quit())
+	foot_row.add_child(quit_btn)
 
 func _make_lbl(t: String) -> Label:
 	var l := Label.new()

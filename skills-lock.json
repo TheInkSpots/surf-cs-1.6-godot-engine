@@ -1,11 +1,32 @@
 {
-  "version": 1,
   "skills": {
     "godot-master": {
-      "source": "thedivergentai/Game-Dev-Agentic-Skills",
-      "sourceType": "github",
+      "computedHash": "07d6033cdca0c380b9318c5cbb26a6ea27eba88d0410a671bc3de94211a0582c",
       "skillPath": "skills/godot-master/SKILL.md",
-      "computedHash": "81c8682a2dcb74836426f3a91fdb16e270e469a4f6e1628951c76fad7972ce75"
+      "source": "thedivergentai/Game-Dev-Agentic-Skills",
+      "sourceType": "github"
+    },
+    "grill-me": {
+      "commit": "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf",
+      "computedHash": "ab1acb9fbd9eaee03da254abb8a8de228d1e7a07475fe959da4a5eefa34ea4b9",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "grilling": {
+      "commit": "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf",
+      "computedHash": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "ponytail": {
+      "commit": "5cc61361772831d090f2f4c37129580d3be692ff",
+      "computedHash": "56d72677aca02689ac89bd48734e8c19b40ab86716d1257eaf5f1238b43cda6b",
+      "skillPath": "skills/ponytail/SKILL.md",
+      "source": "DietrichGebert/ponytail",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

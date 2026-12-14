@@ -8,6 +8,7 @@ extends Node3D
 
 const PLAYER_SCENE: PackedScene = preload("res://features/player/player.tscn")
 const BOT_SCENE: PackedScene = preload("res://features/combat/bot_actor.tscn")
+const DROPPED_WEAPON_SCRIPT: GDScript = preload("res://features/weapons/dropped_weapon.gd")
 
 @onready var world_container: Node3D = %WorldContainer
 @onready var hud: GameHUD = %GameHUD
@@ -19,6 +20,7 @@ var current_map: MapBase = null
 var player: PlayerController = null
 var bots: Array[BotController] = []
 var death_ragdolls: Array[RagdollActor] = []
+var dropped_weapons: Array[RigidBody3D] = []
 var rules: GameRulesEngine = GameRulesEngine.new()
 var economy: EconomySystem = EconomySystem.new()
 
@@ -53,9 +55,11 @@ func _ready() -> void:
 	player.checkpoint_respawn_requested.connect(_respawn_at_surf_checkpoint)
 	player.interact_requested.connect(_on_player_interact)
 	player.damage_taken_flash.connect(hud.trigger_damage_flash)
+	player.weapon_drop_requested.connect(_on_weapon_drop_requested)
 	player.weapon_system.c4_planted.connect(_on_c4_planted)
 	player.weapon_system.c4_defused.connect(_on_c4_defused)
 	player.weapon_system.shot_fired_world.connect(_on_player_shot_world)
+	player.weapon_system.prop_hit.connect(_on_prop_hit)
 
 	rules.round_reset_requested.connect(_start_next_round)
 	rules.c4_detonated_requested.connect(_on_c4_detonated)
@@ -64,6 +68,7 @@ func _ready() -> void:
 	EventBus.map_change_requested.connect(func(mid: StringName) -> void: load_map(mid, {}))
 	EventBus.settings_changed.connect(_on_settings_changed)
 	EventBus.actor_killed.connect(_on_actor_killed)
+	EventBus.damage_dealt.connect(_on_damage_dealt)
 	EventBus.round_ended.connect(_on_round_ended)
 
 	buy_menu.closed.connect(_capture_mouse)
@@ -92,6 +97,7 @@ func _on_start_menu_launch(cfg: Dictionary) -> void:
 func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 	_clear_bots()
 	_clear_death_ragdolls()
+	_clear_dropped_weapons()
 	_clear_planted_c4()
 	_booster_cooldowns.clear()
 	_death_restart_timer = -1.0
@@ -127,7 +133,9 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 	_surf_pb = 0.0
 	player.cash = EconomySystem.START_CASH
 	player.kills = 0
+	player.assists = 0
 	player.deaths = 0
+	player.damage_dealt = 0
 	player.armor = 0
 	player.has_helmet = false
 	player.has_defuse_kit = false
@@ -182,12 +190,20 @@ func _physics_process(delta: float) -> void:
 	# Update Scoreboard on [TAB] / [F3]
 	var show_board: bool = Input.is_action_pressed(&"scoreboard") and not pause_menu.visible
 	if show_board:
-		hud.set_scoreboard_visible(true, _build_scoreboard_text())
+		hud.set_scoreboard_visible(true, _build_scoreboard_data())
 	else:
 		hud.set_scoreboard_visible(false)
 
-	# Step Jolt water buoyancy on dynamic props
-	current_map.step_water_buoyancy()
+	# Step Jolt water buoyancy on dynamic props & dropped weapons + Source player water query
+	current_map.step_water_buoyancy(delta, dropped_weapons)
+	var hull_h_m: float = SourceConstants.hu_to_m(SourceConstants.HULL_DUCK_HEIGHT_HU if player.solver.is_ducking else SourceConstants.HULL_STAND_HEIGHT_HU)
+	var wq: Dictionary = current_map.query_water_at(player.global_position, hull_h_m)
+	player.water_level_ref = int(wq["level"])
+	player.water_surface_y_ref = float(wq["surface_y"])
+	hud.update_water_hud(player.water_level_ref)
+
+	# Step dropped weapon / C4 ground pickups
+	_step_dropped_weapon_pickups()
 
 	# Step continuous swept triggers for player (zero tunneling at 3500+ u/s)
 	_step_player_triggers(delta)
@@ -235,11 +251,12 @@ func _physics_process(delta: float) -> void:
 
 	for b: BotController in bots:
 		b.spawn_protected_ref = rules.is_spawn_protected()
-		var obj: Vector3 = site_a if (b.actor_id % 2 == 0) else site_b
+		var c4_site: StringName = &"A" if (b.actor_id % 2 == 0) else &"B"
+		var obj: Vector3 = site_a if c4_site == &"A" else site_b
 		if rules.is_c4_planted and _planted_c4_node != null:
 			obj = _planted_c4_node.global_position
 		var enemies: Array[Node3D] = t_enemies if b.team == SourceConstants.Team.TERRORIST else ct_enemies
-		b.step_ai(delta, enemies, current_map.nav_graph, obj)
+		b.step_ai(delta, enemies, current_map.nav_graph, obj, c4_site, rules.is_c4_planted)
 
 	rules.step_tick(delta, alive_t, alive_ct, total_t, total_ct)
 
@@ -389,6 +406,8 @@ func _spawn_bots() -> void:
 		world_container.add_child(bot)
 		bot.setup_bot(next_id, t_names[i % t_names.size()], SourceConstants.Team.TERRORIST, bot_accuracy, player_team)
 		bot.died_spawn_ragdoll.connect(_on_bot_spawn_ragdoll)
+		bot.bot_c4_planted.connect(_on_c4_planted)
+		bot.bot_died_drop_c4.connect(_on_bot_drop_c4)
 		bots.append(bot)
 		next_id += 1
 
@@ -414,19 +433,25 @@ func _spawn_all_actors(full_reset_weapons: bool) -> void:
 
 	var t_idx: int = 1 if player_team == SourceConstants.Team.TERRORIST else 0
 	var ct_idx: int = 1 if player_team == SourceConstants.Team.COUNTER_TERRORIST else 0
+	var t_bots_alive: Array[BotController] = []
 	for b: BotController in bots:
 		if b.team == SourceConstants.Team.TERRORIST:
 			var sp: Dictionary = current_map.t_spawns[t_idx % current_map.t_spawns.size()]
 			b.respawn_at(sp["pos"], sp["yaw"])
+			t_bots_alive.append(b)
 			t_idx += 1
 		else:
 			var sp: Dictionary = current_map.ct_spawns[ct_idx % current_map.ct_spawns.size()]
 			b.respawn_at(sp["pos"], sp["yaw"])
 			ct_idx += 1
+	# Single C4 per T team: when player is CT on a BOMB map, assign C4 to exactly 1 T bot
+	if current_map.map_type == SourceConstants.MapType.BOMB and not give_c4 and not t_bots_alive.is_empty():
+		t_bots_alive[randi() % t_bots_alive.size()].has_c4 = true
 
 func _start_next_round() -> void:
 	_clear_planted_c4()
 	_clear_death_ragdolls()
+	_clear_dropped_weapons()
 	if current_map != null:
 		current_map.reset_dynamic_props()
 	economy.start_round()
@@ -471,7 +496,29 @@ func _on_c4_detonated() -> void:
 		player.play_sfx(&"explosion")
 	_clear_planted_c4()
 
-func _on_actor_killed(killer_id: int, kname: String, victim_id: int, _vname: String, wid: StringName, _hs: bool) -> void:
+func _on_damage_dealt(attacker_id: int, _victim_id: int, amount: int) -> void:
+	if amount <= 0:
+		return
+	if attacker_id == player.actor_id:
+		player.damage_dealt += amount
+		return
+	for b: BotController in bots:
+		if b != null and is_instance_valid(b) and b.actor_id == attacker_id:
+			b.damage_dealt += amount
+			return
+
+func _credit_assist(actor_id: int) -> void:
+	if actor_id < 0:
+		return
+	if actor_id == player.actor_id:
+		player.assists += 1
+		return
+	for b: BotController in bots:
+		if b != null and is_instance_valid(b) and b.actor_id == actor_id:
+			b.assists += 1
+			return
+
+func _on_actor_killed(killer_id: int, kname: String, victim_id: int, _vname: String, wid: StringName, _hs: bool, dmg_info: Dictionary) -> void:
 	if killer_id == player.actor_id:
 		player.kills += 1
 		var reward: int = WeaponCatalog.get_weapon(wid).kill_reward
@@ -482,6 +529,19 @@ func _on_actor_killed(killer_id: int, kname: String, victim_id: int, _vname: Str
 			if b.actor_id == killer_id:
 				b.kills += 1
 				break
+
+	# Credit assists for Major / Minor damage contributors (excluding final killer)
+	var major_id: int = int(dmg_info.get("major_id", -1))
+	var minor_id: int = int(dmg_info.get("minor_id", -1))
+	if major_id >= 0 and major_id != killer_id:
+		_credit_assist(major_id)
+	if minor_id >= 0 and minor_id != killer_id and minor_id != major_id:
+		_credit_assist(minor_id)
+
+	# Drop C4 on player death if carrying it
+	if victim_id == player.actor_id and player.weapon_system.has_c4():
+		player.weapon_system.slots.erase(WeaponData.Slot.BOMB)
+		_spawn_dropped_weapon(&"c4", 1, 0, player.global_position + Vector3(0.0, 0.5, 0.0), Vector3(0.0, 1.8, 0.0), -1)
 
 	# Single-player mode: automatically restart the round when the player is killed
 	if victim_id == player.actor_id and single_player_restart:
@@ -557,7 +617,18 @@ func _try_open_buy_menu() -> void:
 		return
 	player.set_input_locked(true)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	buy_menu.open_menu()
+	var owned: Array = []
+	for wid: Variant in player.weapon_system.slots.values():
+		owned.append(wid)
+	buy_menu.open_menu({
+		"cash": player.cash,
+		"team": player_team,
+		"is_surf": is_surf,
+		"owned_weapons": owned,
+		"armor": player.armor,
+		"has_helmet": player.has_helmet,
+		"has_defuse_kit": player.has_defuse_kit,
+	})
 
 func _open_pause_menu() -> void:
 	player.set_input_locked(true)
@@ -594,6 +665,74 @@ func _clear_planted_c4() -> void:
 		_planted_c4_node.queue_free()
 	_planted_c4_node = null
 
+func _clear_dropped_weapons() -> void:
+	for dw: RigidBody3D in dropped_weapons:
+		if dw != null and is_instance_valid(dw):
+			dw.queue_free()
+	dropped_weapons.clear()
+
+func _spawn_dropped_weapon(wid: StringName, clip_amt: int, reserve_amt: int, origin: Vector3, throw_vel: Vector3, from_id: int) -> void:
+	var dw: RigidBody3D = DROPPED_WEAPON_SCRIPT.spawn(world_container, wid, clip_amt, reserve_amt, origin, throw_vel, from_id)
+	dropped_weapons.append(dw)
+
+func _on_weapon_drop_requested(drop_info: Dictionary, origin: Vector3, throw_vel: Vector3) -> void:
+	var wid: StringName = drop_info.get("weapon_id", &"")
+	if wid == &"":
+		return
+	_spawn_dropped_weapon(wid, int(drop_info.get("clip", 0)), int(drop_info.get("reserve", 0)), origin, throw_vel, player.actor_id)
+	EventBus.toast_requested.emit("Dropped %s" % WeaponCatalog.get_weapon(wid).display_name, Color(0.85, 0.90, 0.96))
+
+func _on_bot_drop_c4(world_pos: Vector3) -> void:
+	_spawn_dropped_weapon(&"c4", 1, 0, world_pos, Vector3(0.0, 1.5, 0.0), -1)
+	EventBus.toast_requested.emit("The C4 bomb has been dropped!", Color(1.0, 0.55, 0.30))
+
+func _step_dropped_weapon_pickups() -> void:
+	if dropped_weapons.is_empty():
+		return
+	for i: int in range(dropped_weapons.size() - 1, -1, -1):
+		var dw: RigidBody3D = dropped_weapons[i]
+		if dw == null or not is_instance_valid(dw):
+			dropped_weapons.remove_at(i)
+			continue
+		var dw_wid: StringName = dw.get(&"weapon_id")
+		var dw_clip: int = int(dw.get(&"clip"))
+		var dw_reserve: int = int(dw.get(&"reserve"))
+		# Player step-on pickup
+		if player.is_alive and player.active_vehicle == null and dw.call(&"can_actor_pick_up", player.actor_id):
+			var p_center: Vector3 = player.global_position + Vector3(0.0, 0.6, 0.0)
+			if p_center.distance_to(dw.global_position) <= 1.25:
+				if player.weapon_system.try_pickup_weapon(dw_wid, dw_clip, dw_reserve):
+					EventBus.toast_requested.emit("Picked up %s" % WeaponCatalog.get_weapon(dw_wid).display_name, Color(0.45, 0.98, 0.55))
+					dw.queue_free()
+					dropped_weapons.remove_at(i)
+					continue
+		# T bots can pick up dropped C4
+		if dw_wid == &"c4" and not rules.is_c4_planted:
+			for b: BotController in bots:
+				if b != null and is_instance_valid(b) and b.is_alive and b.team == SourceConstants.Team.TERRORIST and not b.has_c4:
+					if b.global_position.distance_to(dw.global_position) <= 1.5:
+						b.has_c4 = true
+						dw.queue_free()
+						dropped_weapons.remove_at(i)
+						EventBus.toast_requested.emit("%s picked up the C4!" % b.display_name, Color(1.0, 0.65, 0.30))
+						break
+
+func _on_prop_hit(rb: RigidBody3D, dmg: float, hit_pos: Vector3, impulse_dir: Vector3) -> void:
+	if current_map == null:
+		return
+	var res: StringName = current_map.damage_prop(rb, dmg, hit_pos, impulse_dir)
+	if res == &"crate_broken":
+		player.play_sfx(&"prop_break")
+	elif res == &"barrel_exploded":
+		ExplosionVFX.spawn(world_container, hit_pos, 1.35)
+		player.play_sfx(&"explosion")
+		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+		var hits: Array[Dictionary] = VPhysicsHelpers.apply_radial_explosion(space, hit_pos, 320.0, 120.0, 1.5)
+		for hit: Dictionary in hits:
+			var actor: Node = hit["node"]
+			if actor != null and actor.has_method(&"apply_blast_damage"):
+				actor.apply_blast_damage(hit["damage"], hit["knockback_hu"], player.actor_id, player.display_name, player_team, &"hegrenade")
+
 func _collect_radar_blips() -> Array[Dictionary]:
 	var blips: Array[Dictionary] = []
 	for b: BotController in bots:
@@ -610,15 +749,56 @@ func _collect_radar_blips() -> Array[Dictionary]:
 		blips.append({"pos": _planted_c4_node.global_position, "color": Color(1.0, 0.15, 0.10), "size": 5.0})
 	return blips
 
-func _build_scoreboard_text() -> String:
-	var lines: PackedStringArray = PackedStringArray()
-	lines.append("SCOREBOARD — %s  (T %d : CT %d)" % [current_map.map_title, rules.t_score, rules.ct_score])
-	lines.append("------------------------------------------------------")
-	lines.append("TEAM  | NAME            | KILLS | DEATHS | STATUS")
-	lines.append("------------------------------------------------------")
-	var p_team_str: String = "T " if player_team == SourceConstants.Team.TERRORIST else "CT"
-	lines.append("%s    | %-15s | %5d | %6d | %s" % [p_team_str, player.display_name, player.kills, player.deaths, "ALIVE" if player.is_alive else "DEAD"])
+func _build_scoreboard_data() -> Dictionary:
+	var ct_rows: Array[Dictionary] = []
+	var t_rows: Array[Dictionary] = []
+
+	var p_row := {
+		"name": player.display_name,
+		"kills": player.kills,
+		"assists": player.assists,
+		"deaths": player.deaths,
+		"damage": player.damage_dealt,
+		"cash": player.cash,
+		"alive": player.is_alive,
+		"has_c4": player.weapon_system.has_c4(),
+		"is_local": true,
+	}
+	if player_team == SourceConstants.Team.COUNTER_TERRORIST:
+		ct_rows.append(p_row)
+	else:
+		t_rows.append(p_row)
+
 	for b: BotController in bots:
-		var ts: String = "T " if b.team == SourceConstants.Team.TERRORIST else "CT"
-		lines.append("%s    | %-15s | %5d | %6d | %s" % [ts, b.display_name, b.kills, b.deaths, "ALIVE" if b.is_alive else "DEAD"])
-	return "\n".join(lines)
+		if b == null or not is_instance_valid(b):
+			continue
+		var row := {
+			"name": b.display_name,
+			"kills": b.kills,
+			"assists": b.assists,
+			"deaths": b.deaths,
+			"damage": b.damage_dealt,
+			"cash": b.cash,
+			"alive": b.is_alive,
+			"has_c4": b.has_c4,
+			"is_local": false,
+		}
+		if b.team == SourceConstants.Team.COUNTER_TERRORIST:
+			ct_rows.append(row)
+		else:
+			t_rows.append(row)
+
+	var sort_fn := func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["kills"]) != int(b["kills"]):
+			return int(a["kills"]) > int(b["kills"])
+		return int(a["damage"]) > int(b["damage"])
+	ct_rows.sort_custom(sort_fn)
+	t_rows.sort_custom(sort_fn)
+
+	return {
+		"map_title": current_map.map_title,
+		"ct_score": rules.ct_score,
+		"t_score": rules.t_score,
+		"ct_rows": ct_rows,
+		"t_rows": t_rows,
+	}

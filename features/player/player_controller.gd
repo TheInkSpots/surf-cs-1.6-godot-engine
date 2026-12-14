@@ -9,6 +9,7 @@ extends CharacterBody3D
 signal checkpoint_respawn_requested()
 signal interact_requested()
 signal damage_taken_flash()
+signal weapon_drop_requested(drop_info: Dictionary, origin: Vector3, throw_vel: Vector3)
 
 @onready var collision_shape: CollisionShape3D = %HullShape
 @onready var head_pivot: Node3D = %HeadPivot
@@ -18,6 +19,9 @@ signal damage_taken_flash()
 @onready var audio_player: AudioStreamPlayer = %AudioPlayer
 
 var _step_audio: AudioStreamPlayer
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _sfx_pool_idx: int = 0
+var _step_alt: bool = false
 var _grav_beam: MeshInstance3D
 var _grav_beam_mat: StandardMaterial3D
 
@@ -31,7 +35,10 @@ var has_helmet: bool = false
 var has_defuse_kit: bool = false
 var cash: int = EconomySystem.START_CASH
 var kills: int = 0
+var assists: int = 0
 var deaths: int = 0
+var damage_dealt: int = 0
+var damage_taken_by: Dictionary = {}
 
 # --- Look & Input State ---
 var yaw: float = 0.0
@@ -41,6 +48,7 @@ var base_fov: float = 90.0
 var _target_fov: float = 90.0
 var _scroll_jump_queued: bool = false
 var _fire_just_pressed: bool = false
+var _secondary_just_pressed: bool = false
 var _input_locked: bool = false
 
 # --- Physics Solver & World Context ---
@@ -53,6 +61,9 @@ var planted_c4_pos_ref: Vector3 = Vector3.ZERO
 var spawn_protected_ref: bool = false
 var buy_time_left_ref: float = 25.0
 var footstep_sfx_id: StringName = &"step_concrete"
+var water_level_ref: int = 0
+var water_surface_y_ref: float = 0.0
+var _prev_water_level: int = 0
 
 # --- Ladder Context (populated by main.gd swept triggers) ---
 var in_ladder_volume: bool = false
@@ -96,8 +107,14 @@ func _ready() -> void:
 	camera.far = 600.0
 
 	_step_audio = AudioStreamPlayer.new()
-	_step_audio.volume_db = -9.0
+	_step_audio.volume_db = -14.5
 	add_child(_step_audio)
+
+	for _i: int in range(6):
+		var p := AudioStreamPlayer.new()
+		p.volume_db = -5.5
+		add_child(p)
+		_sfx_pool.append(p)
 
 	# Gravity Gun energy beam visual
 	_grav_beam = MeshInstance3D.new()
@@ -122,6 +139,7 @@ func _ready() -> void:
 	weapon_system.recoil_kick_requested.connect(_on_recoil_kick)
 	weapon_system.fov_override_changed.connect(_on_fov_override)
 	weapon_system.sfx_requested.connect(play_sfx)
+	EventBus.player_weapon_changed.connect(_on_weapon_changed_sync)
 
 	_sync_viewmodel()
 
@@ -173,6 +191,8 @@ func spawn_at(pos: Vector3, start_yaw: float, new_team: int, give_c4: bool, rese
 	if reset_health:
 		is_alive = true
 		health = 100
+		damage_taken_by.clear()
+		_prev_water_level = 0
 
 	var box := collision_shape.shape as BoxShape3D
 	if box != null:
@@ -231,6 +251,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif mb.button_index == MOUSE_BUTTON_RIGHT:
 				if weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.GRAVGUN:
 					_gravgun_toggle_hold()
+				elif weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.MELEE:
+					_secondary_just_pressed = true
 				else:
 					weapon_system.toggle_secondary_action()
 					_sync_viewmodel()
@@ -252,6 +274,14 @@ func _unhandled_input(event: InputEvent) -> void:
 					_equip_slot(WeaponData.Slot.BOMB)
 				KEY_R:
 					weapon_system.start_reload()
+				KEY_G:
+					var dropped: Dictionary = weapon_system.drop_active_weapon()
+					if not dropped.is_empty():
+						var fwd_d: Vector3 = -camera.global_transform.basis.z
+						var drop_origin: Vector3 = camera.global_position + fwd_d * 0.65 - Vector3(0.0, 0.12, 0.0)
+						var drop_vel: Vector3 = fwd_d * 6.5 + Vector3.UP * 2.2
+						weapon_drop_requested.emit(dropped, drop_origin, drop_vel)
+						_sync_viewmodel()
 				KEY_E:
 					interact_requested.emit()
 				KEY_B:
@@ -290,10 +320,35 @@ func _physics_process(delta: float) -> void:
 	if _ladder_jump_cooldown > 0.0:
 		_ladder_jump_cooldown = maxf(_ladder_jump_cooldown - delta, 0.0)
 
+	# Freeze horizontal movement and jumping while actively planting C4
+	var planting_lock: bool = (
+		weapon_system.is_planting()
+		or (
+			weapon_system.active_weapon != null
+			and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.BOMB
+			and fire_held
+			and in_bomb_site != &""
+			and not is_c4_planted_ref
+			and solver.on_ground
+		)
+	)
+	if planting_lock:
+		forward_move = 0.0
+		side_move = 0.0
+		jump_pressed = false
+		jump_just = false
+		solver.velocity_hu.x = 0.0
+		solver.velocity_hu.z = 0.0
+
+	# Water entry/exit splash SFX
+	if (water_level_ref >= 1 and _prev_water_level == 0) or (water_level_ref == 0 and _prev_water_level >= 2):
+		play_sfx(&"water_splash")
+	_prev_water_level = water_level_ref
+
 	var pre_pos: Vector3 = global_position
 	_prev_vel_y_hu = solver.velocity_hu.y
 
-	# 1. Ladder Physics vs Standard Source + Rapier CGameMovement
+	# 1. Ladder vs Source Water vs Standard Source + Rapier CGameMovement
 	if in_ladder_volume and _ladder_jump_cooldown <= 0.0:
 		var jumped_off: bool = solver.step_ladder_movement(
 			self,
@@ -308,15 +363,32 @@ func _physics_process(delta: float) -> void:
 		)
 		if jumped_off:
 			_ladder_jump_cooldown = 0.30
+	elif water_level_ref >= 2:
+		solver.step_water_movement(
+			self,
+			collision_shape,
+			yaw,
+			pitch,
+			forward_move,
+			side_move,
+			weapon_system.get_max_speed_hu(),
+			jump_pressed,
+			duck_held,
+			water_level_ref,
+			water_surface_y_ref,
+			delta
+		)
 	else:
 		solver.on_ladder = false
+		solver.water_level = water_level_ref
+		var move_cap: float = weapon_system.get_max_speed_hu() * (0.86 if water_level_ref == 1 else 1.0)
 		solver.step_movement(
 			self,
 			collision_shape,
 			yaw,
 			forward_move,
 			side_move,
-			weapon_system.get_max_speed_hu(),
+			move_cap,
 			jump_pressed,
 			jump_just,
 			duck_held,
@@ -335,7 +407,7 @@ func _physics_process(delta: float) -> void:
 	# 4. Step Fixed Gravity Gun Carry & Energy Beam
 	_step_gravgun_hold(delta)
 
-	# 5. Step WeaponSystem hitscan / recoil / C4 / HE grenade
+	# 5. Step WeaponSystem hitscan / recoil / C4 / HE grenade / Knife stab
 	weapon_system.step_weapons(
 		delta,
 		camera,
@@ -345,6 +417,7 @@ func _physics_process(delta: float) -> void:
 		solver.on_ground,
 		fire_held,
 		_fire_just_pressed,
+		_secondary_just_pressed,
 		use_held,
 		in_bomb_site,
 		planted_c4_pos_ref,
@@ -353,6 +426,7 @@ func _physics_process(delta: float) -> void:
 		global_position
 	)
 	_fire_just_pressed = false
+	_secondary_just_pressed = false
 
 	# 6. Update rolling air-strafe sync metric
 	_update_strafe_sync(side_move)
@@ -389,7 +463,14 @@ func _step_footstep_audio(pre_pos: Vector3, walk_held: bool) -> void:
 		_step_dist_accum_m += moved_m
 		if _step_dist_accum_m >= 1.55:
 			_step_dist_accum_m = 0.0
-			_play_step_sfx(footstep_sfx_id, randf_range(0.90, 1.10))
+			_step_alt = not _step_alt
+			var step_id: StringName = footstep_sfx_id
+			if _step_alt:
+				if footstep_sfx_id == &"step_concrete":
+					step_id = &"step_concrete_2"
+				elif footstep_sfx_id == &"step_sand":
+					step_id = &"step_sand_2"
+			_play_step_sfx(step_id, randf_range(0.95, 1.08))
 
 func _play_step_sfx(sfx_id: StringName, pitch_sc: float) -> void:
 	if _step_audio == null:
@@ -422,7 +503,14 @@ func apply_hit_damage(
 		armor = maxi(armor - armor_loss, 0)
 		dmg = new_dmg
 
-	health = maxi(health - int(round(dmg)), 0)
+	var actual_dmg: int = mini(health, int(round(dmg)))
+	health = maxi(health - actual_dmg, 0)
+	if actual_dmg > 0 and attacker_id != actor_id:
+		var rec: Dictionary = damage_taken_by.get(attacker_id, {"name": attacker_name, "dmg": 0})
+		rec["dmg"] = int(rec["dmg"]) + actual_dmg
+		rec["name"] = attacker_name
+		damage_taken_by[attacker_id] = rec
+		EventBus.damage_dealt.emit(attacker_id, actor_id, actual_dmg)
 	damage_taken_flash.emit()
 	var killed: bool = health <= 0
 	if killed:
@@ -431,7 +519,8 @@ func apply_hit_damage(
 		_release_held_prop()
 		if active_vehicle != null:
 			exit_vehicle()
-		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, weapon_id, is_hs)
+		var summary: Dictionary = EventBus.summarize_damage_ledger(damage_taken_by, attacker_team, team)
+		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, weapon_id, is_hs, summary)
 	emit_vitals()
 	return {"hit": true, "headshot": is_hs, "killed": killed}
 
@@ -459,10 +548,22 @@ func emit_vitals() -> void:
 	)
 
 func play_sfx(sfx_id: StringName) -> void:
-	if audio_player == null:
+	if _sfx_pool.is_empty():
+		if audio_player == null:
+			return
+		audio_player.stream = ProceduralAudio.get_sfx(sfx_id)
+		audio_player.play()
 		return
-	audio_player.stream = ProceduralAudio.get_sfx(sfx_id)
-	audio_player.play()
+	var p: AudioStreamPlayer = _sfx_pool[_sfx_pool_idx]
+	_sfx_pool_idx = (_sfx_pool_idx + 1) % _sfx_pool.size()
+	p.stream = ProceduralAudio.get_sfx(sfx_id)
+	var is_shot: bool = String(sfx_id).begins_with("shot_")
+	p.pitch_scale = randf_range(0.96, 1.04) if is_shot else 1.0
+	p.volume_db = -1.5 if is_shot else -6.0
+	p.play()
+
+func _on_weapon_changed_sync(_wid: StringName, _dname: String, _clip: int, _res: int, _zoom: int, _sil: bool, _burst: bool) -> void:
+	_sync_viewmodel()
 
 func get_strafe_sync_percent() -> float:
 	if _strafe_total_ticks <= 0:

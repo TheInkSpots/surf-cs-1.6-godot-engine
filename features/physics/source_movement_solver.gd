@@ -23,6 +23,8 @@ var on_ground: bool = false
 var on_surf_ramp: bool = false
 var on_ladder: bool = false
 var is_ducking: bool = false
+var water_level: int = 0
+var water_jump_timer: float = 0.0
 var ground_normal: Vector3 = Vector3.UP
 var last_surf_normal: Vector3 = Vector3.ZERO
 var surface_friction: float = 1.0
@@ -31,6 +33,8 @@ var prev_yaw: float = 0.0
 
 # --- Pre-allocated scratch buffer for TryPlayerMove (zero per-tick heap alloc) ---
 const MAX_CLIP_PLANES: int = 5
+# Exact binary power-of-two skin margin in meters (2^-9 m ≈ 1.95mm; Source_Rapier_math_answer_v2)
+const SAFE_MARGIN_M: float = 0.001953125
 var _clip_planes: Array[Vector3] = [
 	Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO
 ]
@@ -41,6 +45,8 @@ func reset_state(initial_yaw: float = 0.0) -> void:
 	on_surf_ramp = false
 	on_ladder = false
 	is_ducking = false
+	water_level = 0
+	water_jump_timer = 0.0
 	ground_normal = Vector3.UP
 	last_surf_normal = Vector3.ZERO
 	surface_friction = 1.0
@@ -150,6 +156,8 @@ func step_movement(
 ) -> void:
 	# 1. Dynamic hull ducking (72u <-> 54u with +9u mid-air crouch-jump lift)
 	_update_duck_hull(body, collision_shape, duck_held)
+	if water_jump_timer > 0.0:
+		water_jump_timer = maxf(water_jump_timer - dt, 0.0)
 
 	var effective_max_speed: float = max_speed
 	if is_ducking and on_ground:
@@ -192,8 +200,9 @@ func step_movement(
 	# 7. Clamp max velocity
 	_clamp_velocity()
 
-	# 8. Move & clip (StepMove on ground, TryPlayerMove in air/surf)
-	if on_ground:
+	# 8. Move & clip (StepMove on ground or near-ground stair transition, TryPlayerMove in air/surf)
+	var allow_step: bool = on_ground or (not jumped_this_tick and not on_surf_ramp and velocity_hu.y <= 35.0 and _has_ground_within(body, SourceConstants.hu_to_m(6.0)))
+	if allow_step:
 		_step_move(body, dt)
 	else:
 		_try_player_move(body, dt)
@@ -218,7 +227,7 @@ func _try_player_move(body: CharacterBody3D, dt: float) -> bool:
 	var primal_vel: Vector3 = velocity_hu
 	var hit_wall: bool = false
 	var saw_surf_ramp: bool = false
-	var safe_margin_m: float = SourceConstants.hu_to_m(SourceConstants.DIST_EPSILON)
+	var safe_margin_m: float = SAFE_MARGIN_M
 
 	for _bump: int in range(4):
 		if velocity_hu.length_squared() < 0.0001 or time_left <= 0.00001:
@@ -226,7 +235,7 @@ func _try_player_move(body: CharacterBody3D, dt: float) -> bool:
 
 		var motion_hu: Vector3 = velocity_hu * time_left
 		var motion_m: Vector3 = SourceConstants.hu_vec_to_m(motion_hu)
-		var col: KinematicCollision3D = body.move_and_collide(motion_m, false, safe_margin_m, true)
+		var col: KinematicCollision3D = body.move_and_collide(motion_m, false, safe_margin_m, false)
 
 		if col == null:
 			break
@@ -307,15 +316,31 @@ func _try_player_move(body: CharacterBody3D, dt: float) -> bool:
 
 	return hit_wall
 
-## Stair step-up (StepMove): evaluates Path A (Slide) vs Path B (Step up 18u -> Forward -> Down 18u)
-## with overhang early-out and horizontal squared-distance comparison.
+## Stair step-up (Source StepMove + Rapier 3-stage autostep & snap_to_ground):
+## Evaluates Path A (Slide) vs Path B (Step up sv_stepsize -> Forward -> Down)
+## with binary power-of-two skin margin, slow-walk riser clearance, and step-down snap.
 func _step_move(body: CharacterBody3D, dt: float) -> void:
 	var start_pos: Vector3 = body.global_position
 	var start_vel: Vector3 = velocity_hu
+	var safe_margin_m: float = SAFE_MARGIN_M
+	var step_m: float = SourceConstants.hu_to_m(sv_stepsize) + 0.005
 
 	# Path A: standard slide
 	var hit_wall: bool = _try_player_move(body, dt)
 	if not hit_wall:
+		# Rapier snap_to_ground: keep attached when walking down stairs
+		if on_ground:
+			var snap_col: KinematicCollision3D = body.move_and_collide(
+				Vector3(0.0, -(step_m + SourceConstants.hu_to_m(2.0)), 0.0),
+				true,
+				safe_margin_m,
+				false
+			)
+			if snap_col != null and snap_col.get_normal().y >= SourceConstants.WALKABLE_NORMAL_Y:
+				var drop_m: float = snap_col.get_travel().length()
+				if drop_m > SourceConstants.hu_to_m(0.5) and drop_m <= step_m:
+					body.move_and_collide(Vector3(0.0, -drop_m, 0.0), false, safe_margin_m, false)
+					ground_normal = snap_col.get_normal().normalized()
 		return
 
 	var horiz_speed_sq: float = start_vel.x * start_vel.x + start_vel.z * start_vel.z
@@ -329,36 +354,55 @@ func _step_move(body: CharacterBody3D, dt: float) -> void:
 	if _clip_planes[0].y < -0.1:
 		return
 
-	# Path B: restore start, trace up sv_stepsize, move forward, trace down sv_stepsize
+	# Path B: restore start, sweep up sv_stepsize, sweep forward horizontally, sweep down
 	body.global_position = start_pos
-	velocity_hu = start_vel
+	velocity_hu = Vector3(start_vel.x, 0.0, start_vel.z)
 
-	var step_m: float = SourceConstants.hu_to_m(sv_stepsize)
-	var safe_margin_m: float = SourceConstants.hu_to_m(SourceConstants.DIST_EPSILON)
-	var up_col: KinematicCollision3D = body.move_and_collide(Vector3(0.0, step_m, 0.0), false, safe_margin_m, true)
+	var up_col: KinematicCollision3D = body.move_and_collide(Vector3(0.0, step_m, 0.0), false, safe_margin_m, false)
 	var actual_step_up_m: float = step_m if up_col == null else up_col.get_travel().y
 
-	_try_player_move(body, dt)
+	if actual_step_up_m > SourceConstants.hu_to_m(1.0):
+		var pre_fwd_pos: Vector3 = body.global_position
+		_try_player_move(body, dt)
 
-	var down_col: KinematicCollision3D = body.move_and_collide(
-		Vector3(0.0, -(actual_step_up_m + SourceConstants.hu_to_m(2.0)), 0.0),
-		false,
-		safe_margin_m,
-		true
-	)
+		# Rapier min-clearance nudge: when moving slowly against a riser edge,
+		# ensure we clear at least 1.5cm onto the upper tread before sweeping down
+		var wish_xz := Vector2(start_vel.x, start_vel.z).normalized()
+		var moved_fwd: float = Vector2(body.global_position.x - pre_fwd_pos.x, body.global_position.z - pre_fwd_pos.z).dot(wish_xz)
+		var extra_nudge_m: float = 0.0
+		if moved_fwd < 0.015:
+			var nudge_vec := Vector3(wish_xz.x, 0.0, wish_xz.y) * (0.015 - maxf(moved_fwd, 0.0))
+			var nudge_col: KinematicCollision3D = body.move_and_collide(nudge_vec, false, safe_margin_m, false)
+			extra_nudge_m = nudge_vec.length() if nudge_col == null else nudge_col.get_travel().length()
 
-	var step_valid: bool = down_col != null and down_col.get_normal().y >= SourceConstants.WALKABLE_NORMAL_Y
-	if step_valid:
-		var slide_dist_sq: float = Vector2(slide_pos.x - start_pos.x, slide_pos.z - start_pos.z).length_squared()
-		var step_dist_sq: float = Vector2(body.global_position.x - start_pos.x, body.global_position.z - start_pos.z).length_squared()
-		if step_dist_sq > slide_dist_sq:
-			velocity_hu.y = 0.0
-			ground_normal = down_col.get_normal().normalized()
-			return
+		var down_col: KinematicCollision3D = body.move_and_collide(
+			Vector3(0.0, -(actual_step_up_m + SourceConstants.hu_to_m(3.0)), 0.0),
+			false,
+			safe_margin_m,
+			false
+		)
+
+		var landed_walkable: bool = (down_col != null and down_col.get_normal().y >= SourceConstants.WALKABLE_NORMAL_Y) or _has_ground_within(body, SourceConstants.hu_to_m(2.5))
+		if landed_walkable:
+			var slide_delta := Vector2(slide_pos.x - start_pos.x, slide_pos.z - start_pos.z)
+			var step_delta := Vector2(body.global_position.x - start_pos.x, body.global_position.z - start_pos.z)
+			var slide_fwd: float = slide_delta.dot(wish_xz)
+			var step_fwd: float = step_delta.dot(wish_xz)
+			var climbed: bool = body.global_position.y > slide_pos.y + 0.008
+			if step_delta.length_squared() > slide_delta.length_squared() or (climbed and (step_fwd > maxf(slide_fwd * 0.4, 0.0002) or extra_nudge_m > 0.002)):
+				velocity_hu.y = 0.0
+				on_ground = true
+				if down_col != null and down_col.get_normal().y >= SourceConstants.WALKABLE_NORMAL_Y:
+					ground_normal = down_col.get_normal().normalized()
+				return
 
 	# Revert to Path A
 	body.global_position = slide_pos
 	velocity_hu = slide_vel
+
+func _has_ground_within(body: CharacterBody3D, dist_m: float) -> bool:
+	var col: KinematicCollision3D = body.move_and_collide(Vector3(0.0, -dist_m, 0.0), true, SAFE_MARGIN_M, false)
+	return col != null and col.get_normal().y >= SourceConstants.WALKABLE_NORMAL_Y
 
 ## Tests downward 2u probe to determine walkable ground (n.y >= 0.7) vs airborne/surf.
 func _categorize_position(body: CharacterBody3D) -> void:
@@ -366,9 +410,8 @@ func _categorize_position(body: CharacterBody3D) -> void:
 		on_ground = false
 		return
 
-	var probe_m: float = SourceConstants.hu_to_m(2.0)
-	var safe_margin_m: float = SourceConstants.hu_to_m(SourceConstants.DIST_EPSILON)
-	var col: KinematicCollision3D = body.move_and_collide(Vector3(0.0, -probe_m, 0.0), true, safe_margin_m, true)
+	var probe_m: float = SourceConstants.hu_to_m(3.0 if on_ground else 2.0)
+	var col: KinematicCollision3D = body.move_and_collide(Vector3(0.0, -probe_m, 0.0), true, SAFE_MARGIN_M, false)
 	if col != null:
 		var n: Vector3 = col.get_normal().normalized()
 		if n.y >= SourceConstants.WALKABLE_NORMAL_Y:
@@ -464,3 +507,99 @@ func step_ladder_movement(
 	velocity_hu = climb_vel
 	_try_player_move(body, dt)
 	return false
+
+## Source-style WaterMove + CheckWaterJump: buoyancy float at surface,
+## 3D pitch swimming, Space to rise, Ctrl to dive, and ledge water-jump out of pools.
+func step_water_movement(
+	body: CharacterBody3D,
+	collision_shape: CollisionShape3D,
+	yaw: float,
+	pitch: float,
+	forward_move: float,
+	side_move: float,
+	max_speed: float,
+	jump_pressed: bool,
+	duck_held: bool,
+	water_lvl: int,
+	water_surface_y: float,
+	dt: float
+) -> void:
+	_update_duck_hull(body, collision_shape, duck_held)
+	water_level = water_lvl
+	on_ground = false
+	on_surf_ramp = false
+	on_ladder = false
+
+	# Active water-jump arc: let Source-style pop-out carry the player over the rim
+	if water_jump_timer > 0.0:
+		water_jump_timer = maxf(water_jump_timer - dt, 0.0)
+		velocity_hu.y -= sv_gravity * dt
+		_try_player_move(body, dt)
+		prev_yaw = yaw
+		return
+
+	# CheckWaterJump: waist/chest deep + Space + facing a ledge with clear air above
+	if water_lvl >= 2 and jump_pressed:
+		var basis_j: Array[Vector3] = horizontal_basis_from_yaw(yaw)
+		var fwd_xz: Vector3 = basis_j[0]
+		var wall_col: KinematicCollision3D = body.move_and_collide(fwd_xz * 0.80, true, SAFE_MARGIN_M, false)
+		if wall_col != null and absf(wall_col.get_normal().y) < 0.45:
+			var orig_pos: Vector3 = body.global_position
+			var lift_m: float = maxf(water_surface_y - orig_pos.y + 0.35, 0.85)
+			var up_c: KinematicCollision3D = body.move_and_collide(Vector3(0.0, lift_m, 0.0), true, SAFE_MARGIN_M, false)
+			if up_c == null:
+				body.global_position = orig_pos + Vector3(0.0, lift_m, 0.0)
+				var top_clear: KinematicCollision3D = body.move_and_collide(fwd_xz * 0.70, true, SAFE_MARGIN_M, false)
+				body.global_position = orig_pos
+				if top_clear == null:
+					velocity_hu.x = fwd_xz.x * 165.0
+					velocity_hu.z = fwd_xz.z * 165.0
+					velocity_hu.y = 315.0
+					water_jump_timer = 0.50
+					_try_player_move(body, dt)
+					prev_yaw = yaw
+					return
+
+	# Source WaterMove: linear + quadratic fluid drag (Source_Rapier_engine_maths.md §1.D)
+	var spd: float = velocity_hu.length()
+	var drag: float = exp(-(1.6 + 0.0025 * spd) * dt)
+	velocity_hu *= drag
+
+	# 3D swimming wish vector along full view pitch
+	var basis_vecs: Array[Vector3] = horizontal_basis_from_yaw(yaw)
+	var fwd_3d := Vector3(basis_vecs[0].x * cos(pitch), sin(pitch), basis_vecs[0].z * cos(pitch)).normalized()
+	var wish_vec: Vector3 = fwd_3d * forward_move + basis_vecs[1] * side_move
+	if jump_pressed:
+		wish_vec.y += 1.0
+	elif duck_held:
+		wish_vec.y -= 0.90
+
+	var water_max: float = max_speed * 0.82
+	var wish_len: float = wish_vec.length()
+	if wish_len > 0.001:
+		var wish_dir: Vector3 = wish_vec / wish_len
+		var wish_speed: float = minf(wish_len * water_max, water_max)
+		var cur_spd: float = velocity_hu.dot(wish_dir)
+		var add_spd: float = wish_speed - cur_spd
+		if add_spd > 0.0:
+			velocity_hu += wish_dir * minf(11.0 * dt * wish_speed, add_spd)
+
+	# Archimedes surface buoyancy: naturally float & gently bob at chest level when not diving
+	var hull_h_m: float = SourceConstants.hu_to_m(SourceConstants.HULL_DUCK_HEIGHT_HU if is_ducking else SourceConstants.HULL_STAND_HEIGHT_HU)
+	var target_feet_y: float = water_surface_y - hull_h_m * 0.66
+	var depth_err_m: float = target_feet_y - body.global_position.y
+	if not duck_held and not (absf(forward_move) > 0.1 and pitch < -0.35):
+		var buoy_accel: float = clampf(depth_err_m * 340.0, -180.0, 260.0)
+		velocity_hu.y += buoy_accel * dt
+		# Damp vertical oscillation near surface
+		if absf(depth_err_m) < 0.25 and not jump_pressed:
+			velocity_hu.y *= exp(-3.2 * dt)
+
+	# Surface jump: pressing Space while floating at the surface hops out of the water like Source Engine
+	if jump_pressed and water_lvl == 2 and body.global_position.y >= water_surface_y - hull_h_m * 0.80:
+		velocity_hu.y = maxf(velocity_hu.y, 245.0)
+		water_jump_timer = 0.22
+
+	_clamp_velocity()
+	_try_player_move(body, dt)
+	prev_yaw = yaw

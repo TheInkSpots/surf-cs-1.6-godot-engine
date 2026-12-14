@@ -27,7 +27,7 @@ func build_map() -> void:
 
 	# --- T SPAWN (South, z = +34) ---
 	MapBuilderHelpers.add_box(self, Vector3(0.0, 0.4, 34.0), Vector3(24.0, 0.8, 12.0), &"dust_sand")
-	MapBuilderHelpers.add_stairs(self, Vector3(0.0, 0.0, 28.0), Vector3(0.0, 0.0, -1.0), 8.0, 0.8, 2.4, 4, &"dust_wall_dark")
+	MapBuilderHelpers.add_stairs(self, Vector3(0.0, 0.0, 25.6), Vector3(0.0, 0.0, 1.0), 8.0, 0.8, 2.4, 4, &"dust_wall_dark")
 	MapBuilderHelpers.add_world_sign(self, Vector3(0.0, 3.6, 40.5), "T SPAWN — BUY ZONE [B]", 0.0, Color(1.0, 0.55, 0.35))
 	MapBuilderHelpers.add_trigger_volume(self, &"buy_zone", Vector3(0.0, 2.4, 34.0), Vector3(22.0, 4.0, 11.0), {"team": SourceConstants.Team.TERRORIST}, &"buy_zone")
 	t_spawns = [
