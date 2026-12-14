@@ -5,6 +5,8 @@ extends Node
 ## nodeless PhysicsDirectSpaceState3D hitscan, 4-zone hitboxes, HE grenades,
 ## silencer/burst/zoom toggles, and BombTarget C4 plant/defuse.
 
+const ARROW_SCRIPT: GDScript = preload("res://features/weapons/arrow_projectile.gd")
+
 signal recoil_kick_requested(pitch_deg: float, yaw_deg: float)
 signal fov_override_changed(target_fov: float)
 signal c4_planted(site: StringName, world_pos: Vector3)
@@ -12,6 +14,8 @@ signal c4_defused()
 signal sfx_requested(sfx_id: StringName)
 signal shot_fired_world(origin: Vector3, radius_hu: float)
 signal prop_hit(rb: RigidBody3D, dmg: float, hit_pos: Vector3, impulse_dir: Vector3)
+signal shield_charge_requested()
+signal banner_buff_activated(duration_s: float)
 
 var owner_id: int = 0
 var owner_name: String = "Player"
@@ -36,6 +40,15 @@ var _burst_timer: float = 0.0
 var silenced: bool = false
 var burst_mode: bool = false
 var zoom_level: int = 0
+var medieval_mode: bool = false
+
+# Medieval state (bow draw, shield charge cooldown, sword charge-crit, banner buff)
+var _bow_charging: bool = false
+var _bow_charge: float = 0.0
+var _shield_charge_cd: float = 0.0
+var _charge_crit_timer: float = 0.0
+var _banner_cd: float = 0.0
+var banner_buff_timer: float = 0.0
 
 # C4 plant/defuse state
 var _plant_progress: float = 0.0
@@ -45,10 +58,28 @@ const C4_PLANT_DURATION: float = 3.2
 func _ready() -> void:
 	reset_loadout(SourceConstants.Team.TERRORIST, false)
 
-func reset_loadout(team: int, give_c4: bool) -> void:
+func reset_loadout(team: int, give_c4: bool, is_medieval: bool = false) -> void:
 	owner_team = team
+	medieval_mode = is_medieval
 	slots.clear()
 	ammo_state.clear()
+	_bow_charging = false
+	_bow_charge = 0.0
+	_shield_charge_cd = 0.0
+	_charge_crit_timer = 0.0
+	_banner_cd = 0.0
+	banner_buff_timer = 0.0
+
+	if is_medieval:
+		slots[WeaponData.Slot.PRIMARY] = &"longbow"
+		slots[WeaponData.Slot.SECONDARY] = &"shield"
+		slots[WeaponData.Slot.MELEE] = &"sword"
+		slots[WeaponData.Slot.UTILITY] = &"banner"
+		_init_ammo(&"longbow")
+		_init_ammo(&"banner")
+		equip_slot(WeaponData.Slot.MELEE)
+		return
+
 	slots[WeaponData.Slot.MELEE] = &"knife"
 	slots[WeaponData.Slot.UTILITY] = &"gravgun"
 	slots[WeaponData.Slot.GRENADE] = &"hegrenade"
@@ -95,7 +126,17 @@ func get_max_speed_hu() -> float:
 	var spd: float = active_weapon.max_speed_hu
 	if zoom_level > 0:
 		spd *= 0.65
+	if _bow_charging:
+		spd *= 0.68
+	if banner_buff_timer > 0.0:
+		spd *= 1.20
 	return spd
+
+func is_holding_shield() -> bool:
+	return active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.SHIELD
+
+func grant_charge_crit(duration_s: float = 1.6) -> void:
+	_charge_crit_timer = maxf(_charge_crit_timer, duration_s)
 
 func is_reloading() -> bool:
 	return _reload_timer > 0.0
@@ -197,6 +238,14 @@ func step_weapons(
 ) -> void:
 	if _fire_cooldown > 0.0:
 		_fire_cooldown = maxf(_fire_cooldown - dt, 0.0)
+	if _shield_charge_cd > 0.0:
+		_shield_charge_cd = maxf(_shield_charge_cd - dt, 0.0)
+	if _charge_crit_timer > 0.0:
+		_charge_crit_timer = maxf(_charge_crit_timer - dt, 0.0)
+	if _banner_cd > 0.0:
+		_banner_cd = maxf(_banner_cd - dt, 0.0)
+	if banner_buff_timer > 0.0:
+		banner_buff_timer = maxf(banner_buff_timer - dt, 0.0)
 
 	if _spray_reset_timer > 0.0:
 		_spray_reset_timer = maxf(_spray_reset_timer - dt, 0.0)
@@ -246,14 +295,60 @@ func step_weapons(
 			_defuse_progress = 0.0
 			EventBus.bomb_status_changed.emit(&"planted", &"", 0.0, 0.0)
 
+	# Medieval Longbow: hold LMB to charge draw (0..1s), release to fire arced ArrowProjectile
+	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.BOW:
+		var st_b: Dictionary = ammo_state.get(&"longbow", {"clip": 1, "reserve": 24})
+		if fire_held and _fire_cooldown <= 0.0 and (int(st_b["clip"]) > 0 or int(st_b["reserve"]) > 0):
+			_bow_charging = true
+			_bow_charge = minf(_bow_charge + dt / 0.85, 1.0)
+			if viewmodel != null:
+				viewmodel.set_bow_draw(_bow_charge)
+		elif _bow_charging and not fire_held:
+			_fire_longbow_arrow(camera, world_root, viewmodel)
+			_bow_charging = false
+			_bow_charge = 0.0
+			if viewmodel != null:
+				viewmodel.set_bow_draw(0.0)
+			_fire_cooldown = active_weapon.fire_interval
+		return
+
+	# Medieval War Shield: RMB triggers Demoknight Shield Charge, LMB shield bash
+	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.SHIELD:
+		if secondary_just_pressed:
+			if _shield_charge_cd <= 0.0:
+				_shield_charge_cd = 6.0
+				_charge_crit_timer = 2.0
+				sfx_requested.emit(&"shield_charge")
+				shield_charge_requested.emit()
+			else:
+				EventBus.toast_requested.emit("Shield Charge ready in %.1fs" % _shield_charge_cd, Color(0.95, 0.78, 0.35))
+		elif fire_just_pressed and _fire_cooldown <= 0.0:
+			_execute_melee_swing(camera, viewmodel, false)
+			_fire_cooldown = active_weapon.fire_interval
+		return
+
+	# Medieval War Banner: LMB blows War Horn for 8s +35% dmg & +20% speed buff
+	if active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.BANNER:
+		if fire_just_pressed:
+			if _banner_cd <= 0.0:
+				_banner_cd = 20.0
+				banner_buff_timer = 8.0
+				sfx_requested.emit(&"war_horn")
+				banner_buff_activated.emit(8.0)
+				EventBus.toast_requested.emit("WAR BANNER ACTIVE! +35% Damage & +20% Speed (8s)", Color(1.0, 0.78, 0.25))
+			else:
+				EventBus.toast_requested.emit("War Banner ready in %.0fs" % _banner_cd, Color(0.85, 0.85, 0.90))
+		return
+
 	if active_weapon == null or _reload_timer > 0.0 or _fire_cooldown > 0.0:
 		return
 
-	# Knife supports both LMB fast slash and RMB heavy stab (backstab instant kill)
+	# Knife & Broadsword support LMB fast slash and RMB heavy strike/backstab
 	if active_weapon.fire_kind == WeaponData.FireKind.MELEE:
+		var is_sword: bool = active_weapon.weapon_id == &"sword"
 		if secondary_just_pressed:
 			_execute_melee_swing(camera, viewmodel, true)
-			_fire_cooldown = 1.0
+			_fire_cooldown = 1.05 if is_sword else 1.0
 			return
 		elif fire_just_pressed or fire_held:
 			_execute_melee_swing(camera, viewmodel, false)
@@ -349,11 +444,33 @@ func _execute_gun_shot(camera: Camera3D, world_root: Node3D, viewmodel: Viewmode
 
 	_emit_weapon_hud()
 
+func _fire_longbow_arrow(camera: Camera3D, world_root: Node3D, viewmodel: ViewmodelRig) -> void:
+	if world_root == null:
+		return
+	var st: Dictionary = ammo_state.get(&"longbow", {"clip": 1, "reserve": 24})
+	if int(st["clip"]) <= 0 and int(st["reserve"]) <= 0:
+		return
+	if int(st["reserve"]) > 0:
+		st["reserve"] = int(st["reserve"]) - 1
+		st["clip"] = 1 if int(st["reserve"]) > 0 else 0
+	else:
+		st["clip"] = 0
+	var dmg_mult: float = 1.35 if banner_buff_timer > 0.0 else 1.0
+	var arrow_dmg: float = lerpf(45.0, 120.0, _bow_charge) * dmg_mult
+	var arrow_spd: float = lerpf(26.0, 54.0, _bow_charge)
+	var fwd: Vector3 = -camera.global_transform.basis.z
+	ARROW_SCRIPT.spawn(world_root, camera.global_position + fwd * 0.55, fwd, arrow_spd, arrow_dmg, owner_id, owner_name, owner_team, exclude_rids)
+	if viewmodel != null:
+		viewmodel.trigger_fire_kick(0.85, false)
+	sfx_requested.emit(&"bow_release")
+	_emit_weapon_hud()
+
 func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bool) -> void:
 	var space_state: PhysicsDirectSpaceState3D = camera.get_world_3d().direct_space_state
 	var origin: Vector3 = camera.global_position
 	var fwd: Vector3 = -camera.global_transform.basis.z
-	var reach: float = 2.05 if is_stab else active_weapon.range_m
+	var is_sword: bool = active_weapon.weapon_id == &"sword"
+	var reach: float = active_weapon.range_m if is_sword else (2.05 if is_stab else active_weapon.range_m)
 	var end_pos: Vector3 = origin + fwd * reach
 
 	var query := PhysicsRayQueryParameters3D.create(origin, end_pos)
@@ -366,18 +483,22 @@ func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bo
 	if viewmodel != null:
 		viewmodel.trigger_melee_anim(is_stab)
 
+	var swing_sfx: StringName = &"sword_swing" if is_sword else (&"knife_stab" if is_stab else &"knife_swing")
 	if res.is_empty():
-		sfx_requested.emit(&"knife_stab" if is_stab else &"knife_swing")
+		sfx_requested.emit(swing_sfx)
 		return
 
 	var collider: Object = res.get("collider")
 	if collider is RigidBody3D:
-		prop_hit.emit(collider as RigidBody3D, 50.0 if is_stab else 25.0, res["position"], fwd)
+		prop_hit.emit(collider as RigidBody3D, 60.0 if is_stab else 30.0, res["position"], fwd)
 		sfx_requested.emit(&"knife_hit_wall")
 	elif collider != null and collider.has_method(&"receive_hitbox_shot"):
-		var dmg: float = 65.0 if is_stab else active_weapon.damage
-		# CS 1.6 backstab check: attacker facing same horizontal direction as victim
-		if is_stab and collider is Node:
+		var dmg: float = (95.0 if is_sword else 65.0) if is_stab else active_weapon.damage
+		if is_sword and _charge_crit_timer > 0.0:
+			dmg = 165.0
+			_charge_crit_timer = 0.0
+		# CS 1.6 backstab check for knife
+		if not is_sword and is_stab and collider is Node:
 			var owner_node: Node = (collider as Node).get("owner_actor")
 			if owner_node is Node3D:
 				var victim_fwd: Vector3 = -(owner_node as Node3D).global_transform.basis.z
@@ -385,6 +506,8 @@ func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bo
 				var v_xz := Vector2(victim_fwd.x, victim_fwd.z).normalized()
 				if a_xz.dot(v_xz) > 0.35:
 					dmg = 180.0
+		if banner_buff_timer > 0.0:
+			dmg *= 1.35
 		var hit_res: Dictionary = collider.receive_hitbox_shot(
 			dmg, active_weapon.armor_ratio, owner_id, owner_name, owner_team, active_weapon.weapon_id
 		)
@@ -394,7 +517,7 @@ func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bo
 			EventBus.hitmarker_triggered.emit(is_hs, is_kill)
 			sfx_requested.emit(&"knife_hit_flesh")
 		else:
-			sfx_requested.emit(&"knife_stab" if is_stab else &"knife_swing")
+			sfx_requested.emit(swing_sfx)
 	else:
 		sfx_requested.emit(&"knife_hit_wall")
 

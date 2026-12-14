@@ -10,6 +10,7 @@ const PLAYER_SCENE: PackedScene = preload("res://features/player/player.tscn")
 const BOT_SCENE: PackedScene = preload("res://features/combat/bot_actor.tscn")
 const DROPPED_WEAPON_SCRIPT: GDScript = preload("res://features/weapons/dropped_weapon.gd")
 const SURF_SANDBOX_05_SCRIPT: GDScript = preload("res://features/maps/surf_sandbox_05.gd")
+const MEDIEVAL_KEEP_SCRIPT: GDScript = preload("res://features/maps/medieval_keep.gd")
 
 @onready var world_container: Node3D = %WorldContainer
 @onready var hud: GameHUD = %GameHUD
@@ -28,6 +29,7 @@ var economy: EconomySystem = EconomySystem.new()
 # --- Match Config ---
 var bots_enabled: bool = false
 var single_player_restart: bool = true
+var medieval_mode: bool = false
 var t_bot_count: int = 3
 var ct_bot_count: int = 4
 var bot_accuracy: float = 0.55
@@ -114,6 +116,8 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 			current_map = SurfSandbox01.new()
 		&"surf_sandbox_05":
 			current_map = SURF_SANDBOX_05_SCRIPT.new() as MapBase
+		&"medieval_keep":
+			current_map = MEDIEVAL_KEEP_SCRIPT.new() as MapBase
 		_:
 			current_map = SurfSandbox04.new()
 
@@ -122,6 +126,7 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 	player.footstep_sfx_id = current_map.footstep_sfx_id
 
 	bots_enabled = overrides.get("bots_enabled", current_map.default_bots_enabled)
+	medieval_mode = overrides.get("medieval_mode", current_map.map_type == SourceConstants.MapType.MEDIEVAL) or (current_map.map_type == SourceConstants.MapType.MEDIEVAL)
 	if current_map.map_type == SourceConstants.MapType.SURF:
 		player.solver.sv_airaccelerate = overrides.get("sv_airaccelerate", SourceConstants.SV_AIRACCELERATE_SURF)
 		player.solver.sv_maxvelocity = overrides.get("sv_maxvelocity", SourceConstants.SV_MAXVELOCITY_SURF)
@@ -417,7 +422,7 @@ func _spawn_bots() -> void:
 		var bot := BOT_SCENE.instantiate() as BotController
 		bot.world_root = world_container
 		world_container.add_child(bot)
-		bot.setup_bot(next_id, t_names[i % t_names.size()], SourceConstants.Team.TERRORIST, bot_accuracy, player_team)
+		bot.setup_bot(next_id, t_names[i % t_names.size()], SourceConstants.Team.TERRORIST, bot_accuracy, player_team, medieval_mode)
 		bot.died_spawn_ragdoll.connect(_on_bot_spawn_ragdoll)
 		bot.bot_c4_planted.connect(_on_c4_planted)
 		bot.bot_died_drop_c4.connect(_on_bot_drop_c4)
@@ -428,7 +433,7 @@ func _spawn_bots() -> void:
 		var bot := BOT_SCENE.instantiate() as BotController
 		bot.world_root = world_container
 		world_container.add_child(bot)
-		bot.setup_bot(next_id, ct_names[i % ct_names.size()], SourceConstants.Team.COUNTER_TERRORIST, bot_accuracy, player_team)
+		bot.setup_bot(next_id, ct_names[i % ct_names.size()], SourceConstants.Team.COUNTER_TERRORIST, bot_accuracy, player_team, medieval_mode)
 		bot.died_spawn_ragdoll.connect(_on_bot_spawn_ragdoll)
 		bots.append(bot)
 		next_id += 1
@@ -436,11 +441,11 @@ func _spawn_bots() -> void:
 func _spawn_all_actors(full_reset_weapons: bool) -> void:
 	if current_map == null:
 		return
-	var give_c4: bool = (current_map.map_type == SourceConstants.MapType.BOMB and player_team == SourceConstants.Team.TERRORIST)
+	var give_c4: bool = (current_map.map_type == SourceConstants.MapType.BOMB and not medieval_mode and player_team == SourceConstants.Team.TERRORIST)
 	var p_spawns: Array[Dictionary] = current_map.t_spawns if player_team == SourceConstants.Team.TERRORIST else current_map.ct_spawns
 	var p_sp: Dictionary = p_spawns[0]
-	if full_reset_weapons:
-		player.weapon_system.reset_loadout(player_team, give_c4)
+	if full_reset_weapons or medieval_mode:
+		player.weapon_system.reset_loadout(player_team, give_c4, medieval_mode)
 	player.spawn_at(p_sp["pos"], p_sp["yaw"], player_team, give_c4, true)
 	_prev_player_pos = player.global_position
 
@@ -458,7 +463,7 @@ func _spawn_all_actors(full_reset_weapons: bool) -> void:
 			b.respawn_at(sp["pos"], sp["yaw"])
 			ct_idx += 1
 	# Single C4 per T team: when player is CT on a BOMB map, assign C4 to exactly 1 T bot
-	if current_map.map_type == SourceConstants.MapType.BOMB and not give_c4 and not t_bots_alive.is_empty():
+	if current_map.map_type == SourceConstants.MapType.BOMB and not medieval_mode and not give_c4 and not t_bots_alive.is_empty():
 		t_bots_alive[randi() % t_bots_alive.size()].has_c4 = true
 
 func _start_next_round() -> void:
@@ -593,6 +598,9 @@ func _on_buy_item_requested(item_id: StringName) -> void:
 				player.play_sfx(&"cash")
 		_:
 			var w: WeaponData = WeaponCatalog.get_weapon(item_id)
+			if medieval_mode and w.category != &"medieval":
+				EventBus.toast_requested.emit("Medieval Mode: firearms & explosives are banned!", Color(1.0, 0.45, 0.25))
+				return
 			if w.team_restriction != 0 and w.team_restriction != player_team and not is_surf:
 				EventBus.toast_requested.emit("%s is restricted to the other team!" % w.display_name, Color(1.0, 0.45, 0.3))
 				return
@@ -608,6 +616,9 @@ func _on_buy_item_requested(item_id: StringName) -> void:
 func _on_settings_changed(cfg: Dictionary) -> void:
 	bots_enabled = cfg.get("bots_enabled", bots_enabled)
 	single_player_restart = cfg.get("single_player_restart", single_player_restart)
+	var prev_medieval: bool = medieval_mode
+	if cfg.has("medieval_mode"):
+		medieval_mode = bool(cfg["medieval_mode"]) or (current_map != null and current_map.map_type == SourceConstants.MapType.MEDIEVAL)
 	t_bot_count = cfg.get("t_bots", t_bot_count)
 	ct_bot_count = cfg.get("ct_bots", ct_bot_count)
 	bot_accuracy = cfg.get("bot_accuracy", bot_accuracy)
@@ -620,9 +631,9 @@ func _on_settings_changed(cfg: Dictionary) -> void:
 		player_team = cfg["player_team"]
 		_spawn_bots()
 		_spawn_all_actors(true)
-	elif cfg.get("respawn_bots", false):
+	elif cfg.get("respawn_bots", false) or prev_medieval != medieval_mode:
 		_spawn_bots()
-		_spawn_all_actors(false)
+		_spawn_all_actors(prev_medieval != medieval_mode)
 
 func _try_open_buy_menu() -> void:
 	var is_surf: bool = current_map != null and current_map.map_type == SourceConstants.MapType.SURF
@@ -638,6 +649,7 @@ func _try_open_buy_menu() -> void:
 		"cash": player.cash,
 		"team": player_team,
 		"is_surf": is_surf,
+		"medieval_mode": medieval_mode,
 		"owned_weapons": owned,
 		"armor": player.armor,
 		"has_helmet": player.has_helmet,
@@ -650,6 +662,7 @@ func _open_pause_menu() -> void:
 	pause_menu.open_menu({
 		"bots_enabled": bots_enabled,
 		"single_player_restart": single_player_restart,
+		"medieval_mode": medieval_mode,
 		"t_bots": t_bot_count,
 		"ct_bots": ct_bot_count,
 		"bot_accuracy": bot_accuracy,
@@ -690,7 +703,7 @@ func _spawn_dropped_weapon(wid: StringName, clip_amt: int, reserve_amt: int, ori
 	dropped_weapons.append(dw)
 
 func _spawn_map_weapons() -> void:
-	if current_map == null or current_map.weapon_spawns.is_empty():
+	if current_map == null or current_map.weapon_spawns.is_empty() or medieval_mode:
 		return
 	for ws: Dictionary in current_map.weapon_spawns:
 		var wid: StringName = ws.get("weapon_id", &"ak47")

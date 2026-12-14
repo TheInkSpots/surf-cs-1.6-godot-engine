@@ -10,7 +10,9 @@ var _mesh_root: Node3D
 var _muzzle_flash: MeshInstance3D
 var _silencer_mesh: MeshInstance3D
 var _mag_mesh: MeshInstance3D
+var _arrow_mesh: MeshInstance3D
 var _mag_base_pos: Vector3 = Vector3.ZERO
+var _bow_draw: float = 0.0
 
 var _base_offset := Vector3(0.24, -0.22, -0.44)
 var _bob_phase: float = 0.0
@@ -60,6 +62,7 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 		child.queue_free()
 	_silencer_mesh = null
 	_mag_mesh = null
+	_arrow_mesh = null
 
 	var primary_mat := StandardMaterial3D.new()
 	primary_mat.albedo_color = data.body_color
@@ -77,9 +80,36 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 
 	match data.fire_kind:
 		WeaponData.FireKind.MELEE:
-			_add_box(Vector3(0.03, 0.03, 0.12), Vector3(0.0, -0.02, 0.02), dark_mat)
-			_add_box(Vector3(0.012, 0.035, 0.22), Vector3(0.0, 0.0, -0.14), primary_mat)
+			if data.weapon_id == &"sword":
+				# Claymore Broadsword (pommel, grip, crossguard, long steel blade)
+				_add_box(Vector3(0.032, 0.032, 0.16), Vector3(0.0, -0.05, 0.04), accent_mat)
+				_add_box(Vector3(0.18, 0.028, 0.03), Vector3(0.0, 0.0, -0.04), dark_mat)
+				_add_box(Vector3(0.045, 0.016, 0.52), Vector3(0.0, 0.04, -0.30), primary_mat)
+			else:
+				_add_box(Vector3(0.03, 0.03, 0.12), Vector3(0.0, -0.02, 0.02), dark_mat)
+				_add_box(Vector3(0.012, 0.035, 0.22), Vector3(0.0, 0.0, -0.14), primary_mat)
 			_muzzle_flash.position = Vector3(0.0, 0.0, -0.25)
+		WeaponData.FireKind.BOW:
+			# Curved Wooden Longbow + Nocked Arrow
+			_add_box(Vector3(0.028, 0.22, 0.032), Vector3(-0.08, 0.0, -0.14), primary_mat)
+			var top_limb := _add_box(Vector3(0.024, 0.24, 0.026), Vector3(-0.08, 0.19, -0.10), primary_mat)
+			top_limb.rotation_degrees.x = 22.0
+			var bot_limb := _add_box(Vector3(0.024, 0.24, 0.026), Vector3(-0.08, -0.19, -0.10), primary_mat)
+			bot_limb.rotation_degrees.x = -22.0
+			_arrow_mesh = _add_box(Vector3(0.018, 0.018, 0.44), Vector3(-0.04, 0.01, -0.18), dark_mat)
+		WeaponData.FireKind.SHIELD:
+			# Heraldic War Shield with gold border trim
+			var gold_mat := StandardMaterial3D.new()
+			gold_mat.albedo_color = Color(0.85, 0.68, 0.22)
+			gold_mat.metallic = 0.65
+			gold_mat.roughness = 0.35
+			_add_box(Vector3(0.32, 0.38, 0.035), Vector3(-0.08, -0.02, -0.10), primary_mat)
+			_add_box(Vector3(0.35, 0.035, 0.042), Vector3(-0.08, 0.16, -0.10), gold_mat)
+			_add_box(Vector3(0.08, 0.08, 0.055), Vector3(-0.08, 0.0, -0.11), gold_mat)
+		WeaponData.FireKind.BANNER:
+			# War Horn & Team Banner Pole
+			_add_box(Vector3(0.026, 0.44, 0.026), Vector3(0.0, 0.04, -0.10), accent_mat)
+			_add_box(Vector3(0.18, 0.22, 0.014), Vector3(0.09, 0.14, -0.10), primary_mat)
 		WeaponData.FireKind.GRENADE:
 			var sp := MeshInstance3D.new()
 			var sm := SphereMesh.new()
@@ -146,6 +176,11 @@ func trigger_melee_anim(is_stab: bool) -> void:
 func add_look_sway(delta_xy: Vector2) -> void:
 	_sway_offset.x = clampf(_sway_offset.x - delta_xy.x * 0.00025, -0.035, 0.035)
 	_sway_offset.y = clampf(_sway_offset.y + delta_xy.y * 0.00025, -0.03, 0.03)
+
+func set_bow_draw(draw_frac: float) -> void:
+	_bow_draw = clampf(draw_frac, 0.0, 1.0)
+	if _arrow_mesh != null:
+		_arrow_mesh.position.z = -0.18 + _bow_draw * 0.16
 
 func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_reloading: bool, is_scoped: bool, reload_progress: float = 0.0) -> void:
 	visible = not is_scoped

@@ -107,7 +107,22 @@ func _rebuild_item_cards() -> void:
 	var cash: int = int(_ctx.get("cash", 0))
 	var team: int = int(_ctx.get("team", SourceConstants.Team.TERRORIST))
 	var is_surf: bool = bool(_ctx.get("is_surf", false))
+	var is_medieval: bool = bool(_ctx.get("medieval_mode", false))
 	var owned: Array = _ctx.get("owned_weapons", [])
+
+	# TF2 Medieval Mode: ban firearms/explosives and show only Medieval Armory + Armor
+	if is_medieval:
+		var med_list: Array[Dictionary] = [
+			{"item": &"longbow", "name": "Huntsman Longbow (Refill Arrows)", "price": 0, "owned": owned.has(&"longbow"), "locked": false, "is_equipment": false, "desc": "Hold LMB to draw, release to fire arced arrow"},
+			{"item": &"shield", "name": "Chargin' Shield", "price": 0, "owned": owned.has(&"shield"), "locked": false, "is_equipment": false, "desc": "35% dmg reduction + RMB Demoknight Charge"},
+			{"item": &"sword", "name": "Claymore Broadsword", "price": 0, "owned": owned.has(&"sword"), "locked": false, "is_equipment": false, "desc": "3.0m reach cleave + RMB heavy strike / Charge crit"},
+			{"item": &"banner", "name": "Buff War Banner", "price": 0, "owned": owned.has(&"banner"), "locked": false, "is_equipment": false, "desc": "LMB War Horn: +35% damage & +20% speed (8s)"},
+			{"item": &"kevlar", "name": "Chainmail / Kevlar ($650)", "price": EconomySystem.PRICE_KEVLAR, "owned": int(_ctx.get("armor", 0)) >= 100, "locked": false, "is_equipment": true, "desc": "100 AP body protection"},
+		]
+		for i: int in range(med_list.size()):
+			_current_entries.append(med_list[i])
+			_items_box.add_child(_make_item_card(i + 1, med_list[i], cash, null))
+		return
 
 	if _current_category == &"equipment":
 		var armor: int = int(_ctx.get("armor", 0))

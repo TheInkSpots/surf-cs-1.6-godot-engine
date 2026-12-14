@@ -15,6 +15,7 @@ var _t_btn: Button
 var _ct_btn: Button
 var _bots_check: CheckBox
 var _sp_restart_check: CheckBox
+var _medieval_check: CheckBox
 var _t_bots_spin: SpinBox
 var _ct_bots_spin: SpinBox
 var _acc_slider: HSlider
@@ -51,6 +52,15 @@ const MAP_INFO: Dictionary = {
 		"label": "de_dust2 — Bomb Defusal (T vs CT)",
 		"desc": "Classic CS 1.6 de_dust2 with Buy Zones, Bombsites A & B, C4 plant/defuse, CS economy & smart PODBot AI.",
 		"default_bots": true,
+		"default_medieval": false,
+		"airaccel": 10.0,
+		"maxvel": 3500.0,
+	},
+	&"medieval_keep": {
+		"label": "medieval_keep — TF2 Medieval Castle",
+		"desc": "TF2 Medieval Mode: Bans firearms & explosives! Battle with Longbows, War Shields (Charge), Claymore Broadswords & War Banners.",
+		"default_bots": true,
+		"default_medieval": true,
 		"airaccel": 10.0,
 		"maxvel": 3500.0,
 	},
@@ -68,6 +78,7 @@ func _select_map(map_id: StringName) -> void:
 	var info: Dictionary = MAP_INFO[map_id]
 	_map_desc_label.text = info["desc"]
 	_bots_check.button_pressed = info["default_bots"]
+	_medieval_check.button_pressed = bool(info.get("default_medieval", false))
 	_airaccel_spin.value = info["airaccel"]
 	_maxvel_spin.value = info["maxvel"]
 	for k: Variant in _map_buttons.keys():
@@ -86,6 +97,7 @@ func _on_launch_pressed() -> void:
 		"player_team": _selected_team,
 		"bots_enabled": _bots_check.button_pressed,
 		"single_player_restart": _sp_restart_check.button_pressed,
+		"medieval_mode": _medieval_check.button_pressed,
 		"t_bots": int(_t_bots_spin.value),
 		"ct_bots": int(_ct_bots_spin.value),
 		"bot_accuracy": _acc_slider.value / 100.0,
@@ -151,7 +163,7 @@ func _build_ui() -> void:
 	map_hdr.modulate = Color(1.0, 0.85, 0.35)
 	left_col.add_child(map_hdr)
 
-	for mid: StringName in [&"surf_sandbox_05", &"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2"]:
+	for mid: StringName in [&"surf_sandbox_05", &"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2", &"medieval_keep"]:
 		var btn := Button.new()
 		btn.text = MAP_INFO[mid]["label"]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -205,6 +217,9 @@ func _build_ui() -> void:
 	_sp_restart_check.text = "Single-Player: Auto-Restart on Death"
 	_sp_restart_check.button_pressed = true
 	right_col.add_child(_sp_restart_check)
+	_medieval_check = CheckBox.new()
+	_medieval_check.text = "TF2 Medieval Mode (Melee / Bows / Shields Only)"
+	right_col.add_child(_medieval_check)
 
 	var bot_row := HBoxContainer.new()
 	bot_row.add_theme_constant_override("separation", 8)

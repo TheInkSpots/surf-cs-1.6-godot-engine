@@ -156,6 +156,28 @@ static func _ensure_initialized() -> void:
 		0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, &"c4_beep", Color(0.32, 0.30, 0.24)
 	))
 
+	# --- TF2 MEDIEVAL MODE ARSENAL ---
+	_register(_make(
+		&"longbow", "Huntsman Longbow", WeaponData.Slot.PRIMARY, WeaponData.FireKind.BOW, &"medieval",
+		0, 300, 0, 240.0, 115.0, 0.85, 0.75, false, 1, 120.0, 1, 24, 0.9,
+		0.0, 0.0, 0.0, 0.8, 0.15, false, false, false, &"bow_release", Color(0.46, 0.28, 0.14)
+	))
+	_register(_make(
+		&"shield", "Chargin' Shield", WeaponData.Slot.SECONDARY, WeaponData.FireKind.SHIELD, &"medieval",
+		0, 300, 0, 245.0, 55.0, 0.90, 0.65, false, 1, 2.4, 0, 0, 0.0,
+		0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, &"shield_charge", Color(0.36, 0.24, 0.14)
+	))
+	_register(_make(
+		&"sword", "Claymore Broadsword", WeaponData.Slot.MELEE, WeaponData.FireKind.MELEE, &"medieval",
+		0, 600, 0, 250.0, 55.0, 0.90, 0.60, false, 1, 3.0, 0, 0, 0.0,
+		0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, &"sword_swing", Color(0.76, 0.80, 0.86)
+	))
+	_register(_make(
+		&"banner", "Buff War Banner", WeaponData.Slot.UTILITY, WeaponData.FireKind.BANNER, &"medieval",
+		0, 300, 0, 250.0, 0.0, 1.0, 1.0, false, 1, 0.0, 1, 0, 0.0,
+		0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, &"war_horn", Color(0.82, 0.22, 0.18)
+	))
+
 static func _register(data: WeaponData) -> void:
 	# Assign CS 1.6 wallbang penetration tiers by weapon type
 	match data.weapon_id:

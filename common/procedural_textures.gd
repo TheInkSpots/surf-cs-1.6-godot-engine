@@ -117,6 +117,21 @@ static func get_material(mat_id: StringName) -> StandardMaterial3D:
 			mat.emission_enabled = true
 			mat.emission = Color(0.25, 0.82, 1.0)
 			mat.emission_energy_multiplier = 0.45
+		&"castle_stone":
+			mat.albedo_texture = _make_brick_texture(Color(0.44, 0.43, 0.41), Color(0.28, 0.27, 0.26), 128)
+			mat.roughness = 0.90
+			mat.uv1_triplanar = true
+			mat.uv1_scale = Vector3(0.35, 0.35, 0.35)
+		&"castle_floor":
+			mat.albedo_texture = _make_noise_texture(Color(0.34, 0.42, 0.28), Color(0.42, 0.38, 0.30), 128, 77)
+			mat.roughness = 0.92
+			mat.uv1_triplanar = true
+			mat.uv1_scale = Vector3(0.30, 0.30, 0.30)
+		&"castle_wood":
+			mat.albedo_texture = _make_crate_texture(Color(0.40, 0.26, 0.14), Color(0.26, 0.16, 0.08), 128)
+			mat.roughness = 0.82
+			mat.uv1_triplanar = true
+			mat.uv1_scale = Vector3(0.4, 0.4, 0.4)
 		_:
 			mat.albedo_color = Color(0.6, 0.6, 0.6)
 

@@ -19,6 +19,9 @@ enum FireKind {
 	GRENADE = 2,
 	BOMB = 3,
 	GRAVGUN = 4,
+	BOW = 5,
+	SHIELD = 6,
+	BANNER = 7,
 }
 
 @export var weapon_id: StringName = &"usp"

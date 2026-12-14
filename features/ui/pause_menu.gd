@@ -11,6 +11,7 @@ signal resumed()
 
 var _bots_check: CheckBox
 var _sp_restart_check: CheckBox
+var _medieval_check: CheckBox
 var _t_bots_spin: SpinBox
 var _ct_bots_spin: SpinBox
 var _acc_slider: HSlider
@@ -27,6 +28,7 @@ func _ready() -> void:
 func open_menu(config: Dictionary) -> void:
 	_bots_check.button_pressed = config.get("bots_enabled", false)
 	_sp_restart_check.button_pressed = config.get("single_player_restart", true)
+	_medieval_check.button_pressed = config.get("medieval_mode", false)
 	_t_bots_spin.value = config.get("t_bots", 3)
 	_ct_bots_spin.value = config.get("ct_bots", 4)
 	_acc_slider.value = config.get("bot_accuracy", 0.55) * 100.0
@@ -43,6 +45,7 @@ func _emit_settings(extra: Dictionary = {}) -> void:
 	var cfg: Dictionary = {
 		"bots_enabled": _bots_check.button_pressed,
 		"single_player_restart": _sp_restart_check.button_pressed,
+		"medieval_mode": _medieval_check.button_pressed,
 		"t_bots": int(_t_bots_spin.value),
 		"ct_bots": int(_ct_bots_spin.value),
 		"bot_accuracy": _acc_slider.value / 100.0,
@@ -120,6 +123,15 @@ func _build_ui() -> void:
 	)
 	map_row.add_child(btn_dust)
 
+	var btn_med := Button.new()
+	btn_med.text = "medieval_keep"
+	btn_med.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_med.pressed.connect(func() -> void:
+		EventBus.map_change_requested.emit(&"medieval_keep")
+		close_menu()
+	)
+	map_row.add_child(btn_med)
+
 	# Team Switch Buttons
 	var team_row := HBoxContainer.new()
 	team_row.add_theme_constant_override("separation", 8)
@@ -151,6 +163,10 @@ func _build_ui() -> void:
 	_sp_restart_check = CheckBox.new()
 	_sp_restart_check.text = "Single-Player: Auto-Restart on Death"
 	vbox.add_child(_sp_restart_check)
+
+	_medieval_check = CheckBox.new()
+	_medieval_check.text = "TF2 Medieval Mode (Melee / Bows / Shields Only)"
+	vbox.add_child(_medieval_check)
 
 	var bot_counts := HBoxContainer.new()
 	bot_counts.add_theme_constant_override("separation", 10)

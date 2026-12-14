@@ -72,6 +72,7 @@ var active_ladder_speed: float = 200.0
 var active_ladder_top_y: float = 99999.0
 var _ladder_jump_cooldown: float = 0.0
 var _stair_smooth_y: float = 0.0
+var _shield_charge_timer: float = 0.0
 
 # --- Vehicle Driving State ---
 var active_vehicle: BuggyVehicle = null
@@ -141,6 +142,7 @@ func _ready() -> void:
 	weapon_system.recoil_kick_requested.connect(_on_recoil_kick)
 	weapon_system.fov_override_changed.connect(_on_fov_override)
 	weapon_system.sfx_requested.connect(play_sfx)
+	weapon_system.shield_charge_requested.connect(_on_shield_charge_requested)
 	EventBus.player_weapon_changed.connect(_on_weapon_changed_sync)
 
 	_sync_viewmodel()
@@ -255,7 +257,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif mb.button_index == MOUSE_BUTTON_RIGHT:
 				if weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.GRAVGUN:
 					_gravgun_toggle_hold()
-				elif weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.MELEE:
+				elif weapon_system.active_weapon != null and (weapon_system.active_weapon.fire_kind == WeaponData.FireKind.MELEE or weapon_system.active_weapon.fire_kind == WeaponData.FireKind.SHIELD):
 					_secondary_just_pressed = true
 				else:
 					weapon_system.toggle_secondary_action()
@@ -330,6 +332,22 @@ func _physics_process(delta: float) -> void:
 	_scroll_jump_queued = false
 	if _ladder_jump_cooldown > 0.0:
 		_ladder_jump_cooldown = maxf(_ladder_jump_cooldown - delta, 0.0)
+	if _shield_charge_timer > 0.0:
+		_shield_charge_timer = maxf(_shield_charge_timer - delta, 0.0)
+		var ch_fwd: Vector3 = SourceMovementSolver.horizontal_basis_from_yaw(yaw)[0]
+		solver.velocity_hu.x = ch_fwd.x * 650.0
+		solver.velocity_hu.z = ch_fwd.z * 650.0
+		# Shield bash check on enemies directly in front
+		var sp_c: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+		var q_c := PhysicsRayQueryParameters3D.create(global_position + Vector3(0.0, 0.9, 0.0), global_position + Vector3(0.0, 0.9, 0.0) + ch_fwd * 1.45)
+		q_c.exclude = [get_rid()]
+		q_c.collision_mask = SourceConstants.LAYER_HITBOX
+		q_c.collide_with_areas = true
+		var bash_res: Dictionary = sp_c.intersect_ray(q_c)
+		if not bash_res.is_empty() and bash_res["collider"].has_method(&"receive_hitbox_shot"):
+			bash_res["collider"].receive_hitbox_shot(55.0, 0.9, actor_id, display_name, team, &"shield")
+			play_sfx(&"knife_hit_flesh")
+			_shield_charge_timer = 0.0
 
 	# Freeze horizontal movement and jumping while actively planting C4 (crouching with Ctrl stays allowed)
 	var planting_lock: bool = (
@@ -524,6 +542,8 @@ func apply_hit_damage(
 		return {"hit": false, "headshot": false, "killed": false}
 
 	var dmg: float = base_damage * SourceConstants.hitgroup_multiplier(hit_group)
+	if weapon_system.is_holding_shield() or _shield_charge_timer > 0.0:
+		dmg *= 0.65
 	var is_hs: bool = hit_group == SourceConstants.HitGroup.HEAD
 	var armored_zone: bool = (hit_group == SourceConstants.HitGroup.CHEST or hit_group == SourceConstants.HitGroup.STOMACH or (is_hs and has_helmet))
 
@@ -596,6 +616,10 @@ func play_sfx(sfx_id: StringName) -> void:
 
 func _on_weapon_changed_sync(_wid: StringName, _dname: String, _clip: int, _res: int, _zoom: int, _sil: bool, _burst: bool) -> void:
 	_sync_viewmodel()
+
+func _on_shield_charge_requested() -> void:
+	_shield_charge_timer = 1.10
+	weapon_system.grant_charge_crit(2.0)
 
 func get_strafe_sync_percent() -> float:
 	if _strafe_total_ticks <= 0:

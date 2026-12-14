@@ -8,6 +8,8 @@ extends CharacterBody3D
 ## - Burst-fire counter-strafing, range-aware spacing, obstacle unstuck crouch-jump
 ## - Visible bullet tracers + articulated RagdollActor handoff on death
 
+const ARROW_SCRIPT: GDScript = preload("res://features/weapons/arrow_projectile.gd")
+
 signal died_spawn_ragdoll(world_pos: Vector3, yaw: float, team_color: Color, vel_m: Vector3, impulse: Vector3)
 signal bot_c4_planted(site: StringName, world_pos: Vector3)
 signal bot_died_drop_c4(world_pos: Vector3)
@@ -36,6 +38,7 @@ var has_c4: bool = false
 var _bot_plant_progress: float = 0.0
 var accuracy: float = 0.55
 var weapon_id: StringName = &"m4a1"
+var medieval_mode: bool = false
 var spawn_protected_ref: bool = false
 var world_root: Node3D = null
 
@@ -103,13 +106,17 @@ func _ready() -> void:
 		add_child(ap)
 		_shot_audio_pool.append(ap)
 
-func setup_bot(id: int, bot_name: String, new_team: int, bot_accuracy: float, player_team: int) -> void:
+func setup_bot(id: int, bot_name: String, new_team: int, bot_accuracy: float, player_team: int, is_medieval: bool = false) -> void:
 	actor_id = id
 	display_name = bot_name
 	team = new_team
+	medieval_mode = is_medieval
 	accuracy = clampf(bot_accuracy, 0.05, 1.0)
 	_aim_variance = randf_range(0.88, 1.12)
-	if team == SourceConstants.Team.TERRORIST:
+	if is_medieval:
+		# Knights (sword rushers) & Archers (longbow) — zero firearms in Medieval Mode
+		weapon_id = &"sword" if (id % 2 == 0) else &"longbow"
+	elif team == SourceConstants.Team.TERRORIST:
 		weapon_id = &"awp" if (id % 5 == 0) else (&"ak47" if id % 2 == 0 else &"mp5")
 	else:
 		weapon_id = &"awp" if (id % 5 == 1) else (&"m4a1" if id % 2 == 0 else &"famas")
@@ -222,8 +229,11 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 			_strafe_dir = choices[(actor_id + (_tick / 35)) % choices.size()]
 			_next_strafe_tick = _tick + 32 + ((actor_id * 11) % 38)
 
-		# Tactical spacing + counter-strafe pause during burst
-		if dist > 12.0:
+		# Tactical spacing: Medieval Knights rush straight into melee range!
+		if weapon_id == &"sword":
+			forward_move = 1.0 if dist > 2.2 else 0.15
+			side_move = _strafe_dir * 0.35
+		elif dist > 12.0:
 			forward_move = 0.92
 			side_move = _strafe_dir * 0.55
 		elif dist < 3.6:
@@ -292,7 +302,10 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 	if target != null and _tick >= _next_fire_tick and not spawn_protected_ref:
 		var yaw_err: float = absf(wrapf(desired_yaw - _yaw, -PI, PI))
 		var max_cone: float = 0.28 - accuracy * 0.14
-		if yaw_err <= max_cone:
+		if weapon_id == &"sword":
+			if global_position.distance_to(target.global_position) <= 3.1 and yaw_err <= 0.55:
+				_fire_at_target()
+		elif yaw_err <= max_cone:
 			_fire_at_target()
 
 	var wdata: WeaponData = WeaponCatalog.get_weapon(weapon_id)
@@ -454,6 +467,34 @@ func _fire_at_target() -> void:
 	var dir := Vector3(-sin(_yaw) * cos(_pitch), sin(_pitch), -cos(_yaw) * cos(_pitch)).normalized()
 	var spread: float = lerpf(0.055, 0.006, accuracy)
 	dir = (dir + Vector3(randf_range(-spread, spread), randf_range(-spread, spread), randf_range(-spread, spread))).normalized()
+
+	# Medieval Archer: fires gravity-arced ArrowProjectile
+	if weapon_id == &"longbow" and world_root != null:
+		var excl_b: Array[RID] = [get_rid()]
+		excl_b.append_array(_hitbox_rids)
+		var arc_dir: Vector3 = (dir + Vector3(0.0, 0.09, 0.0)).normalized()
+		ARROW_SCRIPT.spawn(world_root, eye + arc_dir * 0.55, arc_dir, 42.0, 68.0, actor_id, display_name, team, excl_b)
+		_next_fire_tick = _tick + 110 + randi_range(15, 40)
+		return
+
+	# Medieval Knight: close-range Broadsword cleave
+	if weapon_id == &"sword":
+		var excl_s: Array[RID] = [get_rid()]
+		excl_s.append_array(_hitbox_rids)
+		var q_s := PhysicsRayQueryParameters3D.create(eye, eye + dir * 3.1)
+		q_s.collision_mask = SourceConstants.LAYER_PLAYER_HULL | SourceConstants.LAYER_HITBOX
+		q_s.collide_with_areas = true
+		q_s.collide_with_bodies = true
+		q_s.exclude = excl_s
+		var res_s: Dictionary = get_world_3d().direct_space_state.intersect_ray(q_s)
+		if not res_s.is_empty():
+			var col_s: Object = res_s.get("collider")
+			if col_s != null and col_s.has_method(&"receive_hitbox_shot"):
+				col_s.receive_hitbox_shot(48.0, 0.9, actor_id, display_name, team, &"sword")
+			elif col_s != null and col_s.has_method(&"apply_hit_damage"):
+				col_s.apply_hit_damage(42.0, 0.9, SourceConstants.HitGroup.CHEST, actor_id, display_name, team, &"sword")
+		_next_fire_tick = _tick + 68 + randi_range(8, 22)
+		return
 
 	var end_pos: Vector3 = eye + dir * 70.0
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state

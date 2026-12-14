@@ -56,6 +56,16 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 			stream = _synth_tone(0.08, 620.0, 980.0, 0.25, false)
 		&"reload_click":
 			stream = _synth_tone(0.06, 980.0, 520.0, 0.24, true)
+		&"bow_release":
+			stream = _synth_tone(0.14, 380.0, 140.0, 0.42, true)
+		&"arrow_hit":
+			stream = _synth_tone(0.07, 520.0, 190.0, 0.45, true)
+		&"sword_swing":
+			stream = _synth_tone(0.16, 460.0, 160.0, 0.36, true)
+		&"shield_charge":
+			stream = _synth_tone(0.35, 180.0, 320.0, 0.48, true)
+		&"war_horn":
+			stream = _synth_tone(0.55, 220.0, 293.0, 0.46, false)
 		&"cash":
 			stream = _synth_tone(0.14, 1320.0, 1760.0, 0.35, false)
 		&"checkpoint":

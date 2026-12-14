@@ -50,6 +50,7 @@ enum Team {
 enum MapType {
 	SURF = 0,
 	BOMB = 1,
+	MEDIEVAL = 2,
 }
 
 enum HitGroup {
