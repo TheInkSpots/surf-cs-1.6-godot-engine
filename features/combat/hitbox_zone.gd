@@ -19,7 +19,8 @@ func receive_hitbox_shot(
 	attacker_id: int,
 	attacker_name: String,
 	attacker_team: int,
-	weapon_id: StringName
+	weapon_id: StringName,
+	wallbang: bool = false
 ) -> Dictionary:
 	if owner_actor != null and owner_actor.has_method(&"apply_hit_damage"):
 		return owner_actor.apply_hit_damage(
@@ -29,6 +30,7 @@ func receive_hitbox_shot(
 			attacker_id,
 			attacker_name,
 			attacker_team,
-			weapon_id
+			weapon_id,
+			wallbang
 		)
 	return {"hit": false, "headshot": false, "killed": false}

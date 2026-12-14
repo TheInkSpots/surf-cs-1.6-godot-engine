@@ -320,7 +320,8 @@ func apply_hit_damage(
 	attacker_id: int,
 	attacker_name: String,
 	attacker_team: int,
-	w_id: StringName
+	w_id: StringName,
+	wallbang: bool = false
 ) -> Dictionary:
 	if not is_alive or spawn_protected_ref:
 		return {"hit": false, "headshot": false, "killed": false}
@@ -368,6 +369,7 @@ func apply_hit_damage(
 		_last_hit_impulse = Vector3.ZERO
 		died_spawn_ragdoll.emit(global_position, _yaw, _base_color, vel_m, imp)
 		var summary: Dictionary = EventBus.summarize_damage_ledger(damage_taken_by, attacker_team, team)
+		summary["wallbang"] = wallbang
 		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, w_id, is_hs, summary)
 
 	return {"hit": true, "headshot": is_hs, "killed": killed}
@@ -455,32 +457,60 @@ func _fire_at_target() -> void:
 
 	var end_pos: Vector3 = eye + dir * 70.0
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(eye, end_pos)
-	q.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PLAYER_HULL | SourceConstants.LAYER_HITBOX
-	q.collide_with_areas = true
-	q.collide_with_bodies = true
 	var excl: Array[RID] = [get_rid()]
 	excl.append_array(_hitbox_rids)
-	q.exclude = excl
+	var cur_origin: Vector3 = eye
+	var cur_dmg: float = wdata.damage
+	var pen_left: int = wdata.penetration_count
+	var penetrated: bool = false
+	var final_pt: Vector3 = end_pos
+	var final_n: Vector3 = Vector3.ZERO
 
-	var res: Dictionary = space.intersect_ray(q)
-	var hit_pt: Vector3 = res.get("position", end_pos)
-	var hit_n: Vector3 = res.get("normal", Vector3.ZERO)
-	if world_root != null:
-		var t_col: Color = Color(1.0, 0.45, 0.25) if team == SourceConstants.Team.TERRORIST else Color(0.45, 0.85, 1.0)
-		BulletTracer.spawn(world_root, eye + dir * 0.45, hit_pt, t_col, hit_n)
-
-	if res.is_empty():
-		return
-	var col: Object = res["collider"]
-	if col != null:
+	for _seg: int in range(pen_left + 1):
+		var q := PhysicsRayQueryParameters3D.create(cur_origin, end_pos)
+		q.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PLAYER_HULL | SourceConstants.LAYER_HITBOX | SourceConstants.LAYER_PROPS
+		q.collide_with_areas = true
+		q.collide_with_bodies = true
+		q.exclude = excl
+		var res: Dictionary = space.intersect_ray(q)
+		if res.is_empty():
+			final_pt = end_pos
+			final_n = Vector3.ZERO
+			break
+		var hit_pt: Vector3 = res["position"]
+		var hit_n: Vector3 = res.get("normal", Vector3.ZERO)
+		final_pt = hit_pt
+		final_n = hit_n
+		var col: Object = res.get("collider")
+		if col == null:
+			break
 		if col.has_method(&"receive_hitbox_shot"):
-			col.receive_hitbox_shot(wdata.damage * 0.72, wdata.armor_ratio, actor_id, display_name, team, weapon_id)
+			col.receive_hitbox_shot(cur_dmg * 0.72, wdata.armor_ratio, actor_id, display_name, team, weapon_id, penetrated)
+			break
 		elif col.has_method(&"apply_hit_damage"):
 			var hg: int = SourceConstants.HitGroup.HEAD if randf() < accuracy * 0.22 else SourceConstants.HitGroup.CHEST
-			col.apply_hit_damage(wdata.damage * 0.65, wdata.armor_ratio, hg, actor_id, display_name, team, weapon_id)
-		elif world_root != null:
+			col.apply_hit_damage(cur_dmg * 0.65, wdata.armor_ratio, hg, actor_id, display_name, team, weapon_id, penetrated)
+			break
+		if world_root != null:
 			BulletTracer.spawn_bullet_hole(col as Node3D if col is RigidBody3D else world_root, hit_pt, hit_n)
+		if pen_left <= 0 or wdata.penetration_max_thickness_m <= 0.0:
+			break
+		var exit_info: Dictionary = WeaponSystem.trace_penetration_exit(
+			space, col, hit_pt, dir, wdata.penetration_max_thickness_m, SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PROPS
+		)
+		if not bool(exit_info.get("ok", false)):
+			break
+		var exit_pos: Vector3 = exit_info["exit_pos"]
+		if world_root != null:
+			BulletTracer.spawn_bullet_hole(col as Node3D if col is RigidBody3D else world_root, exit_pos, exit_info["exit_normal"])
+		cur_dmg *= wdata.penetration_damage_retain
+		penetrated = true
+		pen_left -= 1
+		cur_origin = exit_pos + dir * 0.03
+
+	if world_root != null:
+		var t_col: Color = Color(1.0, 0.45, 0.25) if team == SourceConstants.Team.TERRORIST else Color(0.45, 0.85, 1.0)
+		BulletTracer.spawn(world_root, eye + dir * 0.45, final_pt, t_col, final_n)
 
 func _compute_astar_path(nav_graph: Dictionary, start_pos: Vector3, goal_pos: Vector3) -> Array[Vector3]:
 	if nav_graph.is_empty():

@@ -40,6 +40,9 @@ enum FireKind {
 @export var automatic: bool = false
 @export var pellets: int = 1
 @export var range_m: float = 160.0
+@export var penetration_count: int = 1
+@export var penetration_max_thickness_m: float = 0.6
+@export var penetration_damage_retain: float = 0.45
 
 # --- Magazine & Reload ---
 @export var clip_size: int = 12

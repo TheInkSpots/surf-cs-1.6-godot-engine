@@ -231,6 +231,8 @@ func _on_actor_killed(kid: int, kname: String, vid: int, vname: String, wid: Str
 	if minor_id >= 0 and minor_name != "":
 		dmg_tags.append("MIN %s(%d)" % [minor_name, minor_dmg])
 	var dmg_str: String = ("  [color=#b8c6d8]| %s[/color]" % " / ".join(dmg_tags)) if not dmg_tags.is_empty() else ""
+	var is_wall: bool = bool(dmg_info.get("wallbang", false))
+	var wall_tag: String = " [color=#90cdf4][WALL][/color]" if is_wall else ""
 	var hs_tag: String = " [color=#ffd54f][HS][/color]" if hs else ""
 
 	var card := _make_card(Color(1.0, 0.78, 0.28, 0.85) if hs else Color(0.32, 0.42, 0.56, 0.75))
@@ -241,8 +243,8 @@ func _on_actor_killed(kid: int, kname: String, vid: int, vname: String, wid: Str
 	rlbl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	rlbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rlbl.add_theme_font_size_override("normal_font_size", 13)
-	rlbl.text = "[right][color=%s]%s[/color]  [color=#e2e8f0][%s][/color]%s  [color=%s]%s[/color]%s[/right]" % [
-		k_col, kname, String(wid).to_upper(), hs_tag, v_col, vname, dmg_str
+	rlbl.text = "[right][color=%s]%s[/color]  [color=#e2e8f0][%s][/color]%s%s  [color=%s]%s[/color]%s[/right]" % [
+		k_col, kname, String(wid).to_upper(), wall_tag, hs_tag, v_col, vname, dmg_str
 	]
 	card.add_child(rlbl)
 	_kill_feed_box.add_child(card)
@@ -256,7 +258,8 @@ func _on_actor_killed(kid: int, kname: String, vid: int, vname: String, wid: Str
 	# Show Death Recap card when local player (actor_id == 0) is killed
 	if vid == 0:
 		var lines: PackedStringArray = PackedStringArray()
-		lines.append("ELIMINATED BY %s  [%s%s]" % [kname.to_upper(), String(wid).to_upper(), " HEADSHOT" if hs else ""])
+		var wb_txt: String = " WALLBANG" if is_wall else ""
+		lines.append("ELIMINATED BY %s  [%s%s%s]" % [kname.to_upper(), String(wid).to_upper(), wb_txt, " HEADSHOT" if hs else ""])
 		if major_id >= 0 and major_name != "":
 			lines.append("MAJOR DAMAGE: %s (%d HP)" % [major_name, major_dmg])
 		if minor_id >= 0 and minor_name != "":

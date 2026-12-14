@@ -157,6 +157,28 @@ static func _ensure_initialized() -> void:
 	))
 
 static func _register(data: WeaponData) -> void:
+	# Assign CS 1.6 wallbang penetration tiers by weapon type
+	match data.weapon_id:
+		&"awp":
+			data.penetration_count = 3
+			data.penetration_max_thickness_m = 2.2
+			data.penetration_damage_retain = 0.75
+		&"ak47", &"m249", &"scout", &"deagle":
+			data.penetration_count = 2
+			data.penetration_max_thickness_m = 1.5
+			data.penetration_damage_retain = 0.65
+		&"m4a1", &"famas":
+			data.penetration_count = 2
+			data.penetration_max_thickness_m = 1.4
+			data.penetration_damage_retain = 0.60
+		&"mp5", &"usp", &"glock":
+			data.penetration_count = 1
+			data.penetration_max_thickness_m = 0.6
+			data.penetration_damage_retain = 0.45
+		_:
+			data.penetration_count = 0
+			data.penetration_max_thickness_m = 0.0
+			data.penetration_damage_retain = 0.0
 	_weapons[data.weapon_id] = data
 
 static func _make(

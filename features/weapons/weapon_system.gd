@@ -398,6 +398,55 @@ func _execute_melee_swing(camera: Camera3D, viewmodel: ViewmodelRig, is_stab: bo
 	else:
 		sfx_requested.emit(&"knife_hit_wall")
 
+## Material penetration resistance: wood/doors/props = 0.5x, stone/concrete = 1.0x.
+static func get_surface_resistance(collider: Object) -> float:
+	if collider is RigidBody3D:
+		return 0.5
+	if collider is Node and (collider as Node).has_meta(&"mat_id"):
+		var mid: StringName = (collider as Node).get_meta(&"mat_id")
+		if mid == &"dust_door" or mid == &"dust_crate":
+			return 0.5
+	return 1.0
+
+## Probes along `dir` past `hit_point` to find the exact back-face exit of `collider`.
+## Returns {"ok": true, "exit_pos": Vector3, "exit_normal": Vector3, "eff_thickness": float} or {"ok": false}.
+static func trace_penetration_exit(
+	space_state: PhysicsDirectSpaceState3D,
+	collider: Object,
+	hit_point: Vector3,
+	dir: Vector3,
+	max_eff_thickness_m: float,
+	mask: int
+) -> Dictionary:
+	if max_eff_thickness_m <= 0.01:
+		return {"ok": false}
+	var resist: float = get_surface_resistance(collider)
+	var max_raw_m: float = max_eff_thickness_m / resist
+	var step_m: float = 0.22
+	var dist: float = 0.10
+	while dist <= max_raw_m + 0.05:
+		var probe_pt: Vector3 = hit_point + dir * minf(dist, max_raw_m + 0.04)
+		var back_q := PhysicsRayQueryParameters3D.create(probe_pt, hit_point)
+		back_q.collision_mask = mask
+		back_q.hit_from_inside = false
+		back_q.collide_with_areas = false
+		back_q.collide_with_bodies = true
+		var back_res: Dictionary = space_state.intersect_ray(back_q)
+		if not back_res.is_empty() and back_res.get("collider") == collider:
+			var exit_pos: Vector3 = back_res["position"]
+			var raw_thick: float = hit_point.distance_to(exit_pos)
+			var eff_thick: float = raw_thick * resist
+			if raw_thick > 0.005 and eff_thick <= max_eff_thickness_m:
+				return {
+					"ok": true,
+					"exit_pos": exit_pos,
+					"exit_normal": back_res.get("normal", dir),
+					"eff_thickness": eff_thick,
+				}
+			return {"ok": false}
+		dist += step_m
+	return {"ok": false}
+
 func _fire_hitscan_ray(
 	space_state: PhysicsDirectSpaceState3D,
 	world_root: Node3D,
@@ -407,47 +456,96 @@ func _fire_hitscan_ray(
 	base_damage: float,
 	armor_ratio: float
 ) -> void:
-	var query := PhysicsRayQueryParameters3D.create(origin, end_pos)
-	query.exclude = exclude_rids
-	query.collision_mask = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_HITBOX | SourceConstants.LAYER_PROPS
-	query.collide_with_areas = true
-	query.collide_with_bodies = true
+	var dir: Vector3 = (end_pos - origin).normalized()
+	var total_dist: float = origin.distance_to(end_pos)
+	var cur_origin: Vector3 = origin
+	var cur_damage: float = base_damage
+	var pen_left: int = active_weapon.penetration_count if active_weapon != null else 0
+	var max_thick: float = active_weapon.penetration_max_thickness_m if active_weapon != null else 0.0
+	var dmg_retain: float = active_weapon.penetration_damage_retain if active_weapon != null else 0.0
+	var penetrated: bool = false
+	var final_hit_point: Vector3 = end_pos
+	var final_hit_normal: Vector3 = Vector3.ZERO
+	var ray_mask: int = SourceConstants.LAYER_WORLD | SourceConstants.LAYER_HITBOX | SourceConstants.LAYER_PROPS
 
-	var res: Dictionary = space_state.intersect_ray(query)
-	var hit_point: Vector3 = res.get("position", end_pos)
-	var hit_normal: Vector3 = res.get("normal", Vector3.ZERO)
-	if world_root != null:
-		BulletTracer.spawn(world_root, tracer_start, hit_point, Color(1.0, 0.90, 0.45), hit_normal)
+	for _seg: int in range(pen_left + 1):
+		if cur_damage < 3.0 or cur_origin.distance_to(origin) >= total_dist:
+			break
+		var query := PhysicsRayQueryParameters3D.create(cur_origin, end_pos)
+		query.exclude = exclude_rids
+		query.collision_mask = ray_mask
+		query.collide_with_areas = true
+		query.collide_with_bodies = true
 
-	if res.is_empty():
-		return
+		var res: Dictionary = space_state.intersect_ray(query)
+		if res.is_empty():
+			final_hit_point = end_pos
+			final_hit_normal = Vector3.ZERO
+			break
 
-	var collider: Object = res.get("collider")
-	if collider == null:
-		return
+		var hit_point: Vector3 = res["position"]
+		var hit_normal: Vector3 = res.get("normal", Vector3.ZERO)
+		final_hit_point = hit_point
+		final_hit_normal = hit_normal
 
-	if collider is RigidBody3D:
-		var rb := collider as RigidBody3D
-		var hit_pos: Vector3 = res["position"]
-		var impulse_dir: Vector3 = (end_pos - origin).normalized()
-		BulletTracer.spawn_bullet_hole(rb, hit_pos, hit_normal)
-		prop_hit.emit(rb, base_damage, hit_pos, impulse_dir)
-	elif collider.has_method(&"receive_hitbox_shot"):
-		var hit_res: Dictionary = collider.receive_hitbox_shot(
-			base_damage,
-			armor_ratio,
-			owner_id,
-			owner_name,
-			owner_team,
-			active_weapon.weapon_id
+		var collider: Object = res.get("collider")
+		if collider == null:
+			break
+
+		if collider.has_method(&"receive_hitbox_shot"):
+			var hit_res: Dictionary = collider.receive_hitbox_shot(
+				cur_damage,
+				armor_ratio,
+				owner_id,
+				owner_name,
+				owner_team,
+				active_weapon.weapon_id,
+				penetrated
+			)
+			if hit_res.get("hit", false):
+				var is_hs: bool = hit_res.get("headshot", false)
+				var is_kill: bool = hit_res.get("killed", false)
+				EventBus.hitmarker_triggered.emit(is_hs, is_kill)
+				sfx_requested.emit(&"headshot" if is_hs else &"hitmarker")
+			break
+
+		# Hit world brush or dynamic RigidBody3D prop
+		if collider is RigidBody3D:
+			var rb := collider as RigidBody3D
+			BulletTracer.spawn_bullet_hole(rb, hit_point, hit_normal)
+			prop_hit.emit(rb, cur_damage, hit_point, dir)
+		elif world_root != null:
+			BulletTracer.spawn_bullet_hole(world_root, hit_point, hit_normal)
+
+		if pen_left <= 0 or max_thick <= 0.0:
+			break
+
+		var exit_info: Dictionary = trace_penetration_exit(
+			space_state,
+			collider,
+			hit_point,
+			dir,
+			max_thick,
+			SourceConstants.LAYER_WORLD | SourceConstants.LAYER_PROPS
 		)
-		if hit_res.get("hit", false):
-			var is_hs: bool = hit_res.get("headshot", false)
-			var is_kill: bool = hit_res.get("killed", false)
-			EventBus.hitmarker_triggered.emit(is_hs, is_kill)
-			sfx_requested.emit(&"headshot" if is_hs else &"hitmarker")
-	elif world_root != null:
-		BulletTracer.spawn_bullet_hole(world_root, hit_point, hit_normal)
+		if not bool(exit_info.get("ok", false)):
+			break
+
+		var exit_pos: Vector3 = exit_info["exit_pos"]
+		var exit_n: Vector3 = exit_info["exit_normal"]
+		var eff_thick: float = float(exit_info["eff_thickness"])
+		var hole_parent: Node3D = (collider as Node3D) if collider is RigidBody3D else world_root
+		if hole_parent != null:
+			BulletTracer.spawn_bullet_hole(hole_parent, exit_pos, exit_n)
+
+		var thick_factor: float = clampf(1.0 - (eff_thick / (max_thick * 1.8)), 0.35, 1.0)
+		cur_damage *= dmg_retain * thick_factor
+		penetrated = true
+		pen_left -= 1
+		cur_origin = exit_pos + dir * 0.03
+
+	if world_root != null:
+		BulletTracer.spawn(world_root, tracer_start, final_hit_point, Color(1.0, 0.90, 0.45), final_hit_normal)
 
 func _throw_he_grenade(camera: Camera3D, world_root: Node3D) -> void:
 	if world_root == null:

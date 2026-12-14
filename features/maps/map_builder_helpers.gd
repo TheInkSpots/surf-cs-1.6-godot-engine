@@ -37,6 +37,7 @@ static func add_box(
 ) -> StaticBody3D:
 	var body := StaticBody3D.new()
 	body.position = center_m
+	body.set_meta(&"mat_id", mat_id)
 	if solid:
 		body.collision_layer = SourceConstants.LAYER_WORLD
 		body.collision_mask = 0
@@ -82,6 +83,7 @@ static func add_surf_ramp(
 
 	var body := StaticBody3D.new()
 	body.position = center_m
+	body.set_meta(&"mat_id", mat_id)
 	body.rotation_degrees = Vector3(pitch_deg, yaw_deg, 0.0)
 	body.collision_layer = SourceConstants.LAYER_WORLD
 	body.collision_mask = 0

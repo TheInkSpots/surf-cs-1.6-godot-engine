@@ -509,7 +509,8 @@ func apply_hit_damage(
 	attacker_id: int,
 	attacker_name: String,
 	attacker_team: int,
-	weapon_id: StringName
+	weapon_id: StringName,
+	wallbang: bool = false
 ) -> Dictionary:
 	if not is_alive or spawn_protected_ref:
 		return {"hit": false, "headshot": false, "killed": false}
@@ -543,6 +544,7 @@ func apply_hit_damage(
 		if active_vehicle != null:
 			exit_vehicle()
 		var summary: Dictionary = EventBus.summarize_damage_ledger(damage_taken_by, attacker_team, team)
+		summary["wallbang"] = wallbang
 		EventBus.actor_killed.emit(attacker_id, attacker_name, actor_id, display_name, weapon_id, is_hs, summary)
 	emit_vitals()
 	return {"hit": true, "headshot": is_hs, "killed": killed}
