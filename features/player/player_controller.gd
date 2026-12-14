@@ -72,6 +72,8 @@ var active_ladder_speed: float = 200.0
 var active_ladder_top_y: float = 99999.0
 var _ladder_jump_cooldown: float = 0.0
 var _stair_smooth_y: float = 0.0
+var _land_dip_y: float = 0.0
+var _swim_roll_phase: float = 0.0
 var _shield_charge_timer: float = 0.0
 
 # --- Vehicle Driving State ---
@@ -441,14 +443,33 @@ func _physics_process(delta: float) -> void:
 	# 2. Player Footstep, Ladder Rung & Landing Audio
 	_step_footstep_audio(pre_pos, walk_held)
 
-	# 3. Smooth eye height transition + Source SmoothViewOnStairs camera smoothing
+	# 3. Smooth eye height + Source SmoothViewOnStairs + landing impact dip + camera roll
+	if solver.on_ground and not _was_on_ground and _prev_vel_y_hu < -180.0:
+		_land_dip_y = clampf(_prev_vel_y_hu * 0.00028, -0.14, 0.0)
+	_land_dip_y = lerpf(_land_dip_y, 0.0, minf(delta * 14.0, 1.0))
+
 	var step_dy: float = global_position.y - pre_pos.y
 	if solver.on_ground and absf(step_dy) > 0.015 and absf(step_dy) < 0.40:
 		_stair_smooth_y = clampf(_stair_smooth_y - step_dy, -0.35, 0.35)
 	_stair_smooth_y = lerpf(_stair_smooth_y, 0.0, minf(delta * 16.0, 1.0))
 	var target_eye_hu: float = SourceConstants.EYE_DUCK_HEIGHT_HU if solver.is_ducking else SourceConstants.EYE_STAND_HEIGHT_HU
-	var target_eye_m: float = SourceConstants.hu_to_m(target_eye_hu) + _stair_smooth_y
+	var target_eye_m: float = SourceConstants.hu_to_m(target_eye_hu) + _stair_smooth_y + _land_dip_y
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_eye_m, minf(delta * 18.0, 1.0))
+
+	# Local-space velocity projection (PlayerAnimBridge pattern) for smooth strafe/surf/swim camera roll
+	var yaw_basis := Basis(Vector3.UP, yaw)
+	var local_vel_hu: Vector3 = yaw_basis.inverse() * solver.velocity_hu
+	var strafe_ratio: float = clampf(local_vel_hu.x / 250.0, -1.0, 1.0)
+	var target_roll: float = 0.0
+	if solver.on_surf_ramp and solver.last_surf_normal.length_squared() > 0.1:
+		var right_xz: Vector3 = SourceMovementSolver.horizontal_basis_from_yaw(yaw)[1]
+		target_roll = clampf(solver.last_surf_normal.dot(right_xz) * deg_to_rad(3.5), -0.07, 0.07)
+	elif water_level_ref >= 2:
+		_swim_roll_phase += delta * 2.4
+		target_roll = sin(_swim_roll_phase) * deg_to_rad(2.0)
+	elif solver.on_ground:
+		target_roll = -deg_to_rad(1.2) * strafe_ratio
+	camera.rotation.z = lerpf(camera.rotation.z, target_roll, minf(delta * 9.0, 1.0))
 
 	# 4. Step Fixed Gravity Gun Carry & Energy Beam
 	_step_gravgun_hold(delta)
@@ -477,15 +498,21 @@ func _physics_process(delta: float) -> void:
 	# 6. Update rolling air-strafe sync metric
 	_update_strafe_sync(side_move)
 
-	# 7. Smooth camera FOV & viewmodel bob/sway
-	camera.fov = lerpf(camera.fov, _target_fov, minf(delta * 18.0, 1.0))
+	# 7. Smooth camera FOV (with Shield Charge FOV punch) & layered viewmodel animation
+	var desired_fov: float = _target_fov + (12.0 if _shield_charge_timer > 0.0 else 0.0)
+	camera.fov = lerpf(camera.fov, desired_fov, minf(delta * 18.0, 1.0))
 	viewmodel.update_visuals(
 		delta,
 		solver.get_horizontal_speed_hu(),
 		solver.on_ground,
 		weapon_system.is_reloading(),
 		weapon_system.is_scoped(),
-		weapon_system.get_reload_progress()
+		weapon_system.get_reload_progress(),
+		solver.velocity_hu.y,
+		solver.is_ducking,
+		solver.on_ladder,
+		water_level_ref,
+		_land_dip_y
 	)
 
 	_hud_sync_accum += delta

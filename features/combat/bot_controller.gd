@@ -9,6 +9,7 @@ extends CharacterBody3D
 ## - Visible bullet tracers + articulated RagdollActor handoff on death
 
 const ARROW_SCRIPT: GDScript = preload("res://features/weapons/arrow_projectile.gd")
+const ANIM_RIG_SCRIPT: GDScript = preload("res://features/combat/character_anim_rig.gd")
 
 signal died_spawn_ragdoll(world_pos: Vector3, yaw: float, team_color: Color, vel_m: Vector3, impulse: Vector3)
 signal bot_c4_planted(site: StringName, world_pos: Vector3)
@@ -72,8 +73,7 @@ var _hit_flash_timer: float = 0.0
 var _last_hit_impulse: Vector3 = Vector3.ZERO
 
 var _hull_shape: CollisionShape3D
-var _visual_root: Node3D
-var _body_mat: StandardMaterial3D
+var _anim_rig: Node3D
 var _base_color: Color = Color(0.2, 0.35, 0.65)
 var _nameplate: Label3D
 var _hitbox_rids: Array[RID] = []
@@ -121,8 +121,8 @@ func setup_bot(id: int, bot_name: String, new_team: int, bot_accuracy: float, pl
 	else:
 		weapon_id = &"awp" if (id % 5 == 1) else (&"m4a1" if id % 2 == 0 else &"famas")
 	_base_color = Color(0.76, 0.32, 0.22) if team == SourceConstants.Team.TERRORIST else Color(0.22, 0.42, 0.78)
-	if _body_mat != null:
-		_body_mat.albedo_color = _base_color
+	if _anim_rig != null:
+		_anim_rig.call(&"build_rig", _base_color, weapon_id)
 	if _nameplate != null:
 		_nameplate.text = display_name
 		_nameplate.visible = (team == player_team)
@@ -171,8 +171,8 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 	_tick += 1
 	if _hit_flash_timer > 0.0:
 		_hit_flash_timer -= dt
-		if _hit_flash_timer <= 0.0 and _body_mat != null:
-			_body_mat.emission_enabled = false
+		if _hit_flash_timer <= 0.0 and _anim_rig != null:
+			_anim_rig.call(&"set_hit_flash", false)
 
 	# If carrying C4 at bomb site with no immediate enemy, stop and plant C4
 	if has_c4 and team == SourceConstants.Team.TERRORIST and not is_c4_planted and c4_site != &"":
@@ -323,8 +323,10 @@ func step_ai(dt: float, enemies: Array[Node3D], nav_graph: Dictionary, objective
 		dt
 	)
 
-	if _visual_root != null:
-		_visual_root.rotation.y = _yaw
+	if _anim_rig != null:
+		var cam: Camera3D = get_viewport().get_camera_3d()
+		var skip_sub: bool = cam != null and global_position.distance_squared_to(cam.global_position) > 2025.0
+		_anim_rig.call(&"update_locomotion", dt, _yaw, _pitch, _solver.velocity_hu, _solver.on_ground, _solver.is_ducking, skip_sub)
 
 func apply_hit_damage(
 	base_damage: float,
@@ -358,10 +360,8 @@ func apply_hit_damage(
 		rec["name"] = attacker_name
 		damage_taken_by[attacker_id] = rec
 		EventBus.damage_dealt.emit(attacker_id, actor_id, actual_dmg)
-	if _body_mat != null:
-		_body_mat.emission_enabled = true
-		_body_mat.emission = Color(1.0, 0.15, 0.12)
-		_body_mat.emission_energy_multiplier = 1.8
+	if _anim_rig != null:
+		_anim_rig.call(&"set_hit_flash", true)
 		_hit_flash_timer = 0.12
 
 	var killed: bool = health <= 0
@@ -447,6 +447,11 @@ func _find_best_visible_enemy(enemies: Array[Node3D]) -> Node3D:
 
 func _fire_at_target() -> void:
 	var wdata: WeaponData = WeaponCatalog.get_weapon(weapon_id)
+	if _anim_rig != null:
+		if weapon_id == &"sword":
+			_anim_rig.call(&"trigger_melee_swing")
+		else:
+			_anim_rig.call(&"trigger_fire_kick")
 	if not _shot_audio_pool.is_empty():
 		var ap: AudioStreamPlayer3D = _shot_audio_pool[_shot_audio_idx]
 		_shot_audio_idx = (_shot_audio_idx + 1) % _shot_audio_pool.size()
@@ -612,27 +617,9 @@ func _nearest_node(nodes: Dictionary, pos: Vector3) -> int:
 	return best_id
 
 func _build_visuals_and_hitboxes() -> void:
-	_visual_root = Node3D.new()
-	add_child(_visual_root)
-
-	_body_mat = StandardMaterial3D.new()
-	_body_mat.albedo_color = _base_color
-	_body_mat.roughness = 0.72
-
-	var dark_mat := StandardMaterial3D.new()
-	dark_mat.albedo_color = Color(0.16, 0.17, 0.20)
-	dark_mat.roughness = 0.8
-
-	var skin_mat := StandardMaterial3D.new()
-	skin_mat.albedo_color = Color(0.84, 0.68, 0.56)
-	skin_mat.roughness = 0.75
-
-	_add_visual_box(Vector3(0.18, 0.55, 0.20), Vector3(-0.12, 0.28, 0.0), dark_mat)
-	_add_visual_box(Vector3(0.18, 0.55, 0.20), Vector3(0.12, 0.28, 0.0), dark_mat)
-	_add_visual_box(Vector3(0.44, 0.54, 0.26), Vector3(0.0, 0.84, 0.0), _body_mat)
-	_add_visual_box(Vector3(0.24, 0.24, 0.24), Vector3(0.0, 1.24, 0.0), skin_mat)
-	_add_visual_box(Vector3(0.26, 0.11, 0.26), Vector3(0.0, 1.33, 0.0), _body_mat)
-	_add_visual_box(Vector3(0.06, 0.08, 0.58), Vector3(0.22, 0.94, -0.26), dark_mat)
+	_anim_rig = ANIM_RIG_SCRIPT.new() as Node3D
+	add_child(_anim_rig)
+	_anim_rig.call(&"build_rig", _base_color, weapon_id)
 
 	_nameplate = Label3D.new()
 	_nameplate.text = display_name
@@ -647,15 +634,6 @@ func _build_visuals_and_hitboxes() -> void:
 	_add_hitbox(SourceConstants.HitGroup.CHEST, Vector3(0.48, 0.34, 0.30), Vector3(0.0, 0.96, 0.0))
 	_add_hitbox(SourceConstants.HitGroup.STOMACH, Vector3(0.44, 0.24, 0.28), Vector3(0.0, 0.68, 0.0))
 	_add_hitbox(SourceConstants.HitGroup.LEGS, Vector3(0.44, 0.56, 0.28), Vector3(0.0, 0.28, 0.0))
-
-func _add_visual_box(sz: Vector3, pos: Vector3, mat: Material) -> void:
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = sz
-	bm.material = mat
-	mi.mesh = bm
-	mi.position = pos
-	_visual_root.add_child(mi)
 
 func _add_hitbox(group: int, sz: Vector3, pos: Vector3) -> void:
 	var hz := HitboxZone.new()

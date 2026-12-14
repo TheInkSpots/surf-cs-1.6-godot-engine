@@ -23,6 +23,9 @@ var _recoil_pitch: float = 0.0
 var _melee_offset: Vector3 = Vector3.ZERO
 var _melee_rot: Vector3 = Vector3.ZERO
 var _sway_offset: Vector2 = Vector2.ZERO
+var _equip_dip: float = 0.0
+var _breath_phase: float = 0.0
+var _ladder_phase: float = 0.0
 var _flash_timer: float = 0.0
 var _current_weapon_id: StringName = &""
 
@@ -59,6 +62,7 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 		return
 
 	_current_weapon_id = data.weapon_id
+	_equip_dip = -0.16
 	for child: Node in _mesh_root.get_children():
 		child.queue_free()
 	_silencer_mesh = null
@@ -422,13 +426,26 @@ func set_bow_draw(draw_frac: float) -> void:
 	if _arrow_mesh != null:
 		_arrow_mesh.position.z = -0.18 + _bow_draw * 0.16
 
-func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_reloading: bool, is_scoped: bool, reload_progress: float = 0.0) -> void:
+func update_visuals(
+	delta: float,
+	horiz_speed_hu: float,
+	on_ground: bool,
+	is_reloading: bool,
+	is_scoped: bool,
+	reload_progress: float = 0.0,
+	vel_y_hu: float = 0.0,
+	is_ducking: bool = false,
+	on_ladder: bool = false,
+	water_level: int = 0,
+	land_dip: float = 0.0
+) -> void:
 	visible = not is_scoped
 	_recoil_offset = lerpf(_recoil_offset, 0.0, minf(delta * 16.0, 1.0))
 	_recoil_pitch = lerpf(_recoil_pitch, 0.0, minf(delta * 14.0, 1.0))
 	_melee_offset = _melee_offset.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
 	_melee_rot = _melee_rot.lerp(Vector3.ZERO, minf(delta * 13.0, 1.0))
 	_sway_offset = _sway_offset.lerp(Vector2.ZERO, minf(delta * 10.0, 1.0))
+	_equip_dip = lerpf(_equip_dip, 0.0, minf(delta * 12.0, 1.0))
 
 	# 3-phase procedural CS 1.6 reload animation (tilt + mag drop -> mag insert -> bolt rack)
 	var reload_pos := Vector3.ZERO
@@ -470,18 +487,35 @@ func update_visuals(delta: float, horiz_speed_hu: float, on_ground: bool, is_rel
 
 	var bob_x: float = 0.0
 	var bob_y: float = 0.0
-	if on_ground and horiz_speed_hu > 25.0:
+	var move_roll: float = 0.0
+	_breath_phase += delta * 2.8
+	if on_ladder:
+		_ladder_phase += delta * clampf(absf(vel_y_hu) * 0.045, 0.0, 12.0)
+		bob_x = sin(_ladder_phase) * 0.018
+		bob_y = absf(cos(_ladder_phase)) * 0.012
+	elif water_level >= 2:
+		bob_x = sin(_breath_phase * 0.9) * 0.010
+		bob_y = cos(_breath_phase * 0.9) * 0.014
+		move_roll = sin(_breath_phase * 0.9) * 0.045
+	elif on_ground and horiz_speed_hu > 20.0:
 		var speed_factor: float = clampf(horiz_speed_hu / 250.0, 0.0, 1.4)
+		var duck_scale: float = 0.45 if is_ducking else 1.0
 		_bob_phase += delta * 9.5 * speed_factor
-		bob_x = cos(_bob_phase) * 0.012 * speed_factor
-		bob_y = absf(sin(_bob_phase)) * 0.012 * speed_factor
+		bob_x = cos(_bob_phase) * 0.012 * speed_factor * duck_scale
+		bob_y = absf(sin(_bob_phase)) * 0.012 * speed_factor * duck_scale
+	elif on_ground:
+		# Subtle idle breathing sway
+		bob_y = sin(_breath_phase) * 0.0025
+
+	var air_lag_y: float = clampf(-vel_y_hu * 0.00012, -0.045, 0.045) if (not on_ground and not on_ladder and water_level < 2) else 0.0
+	var crouch_cant: float = -0.10 if (is_ducking and on_ground) else 0.0
 
 	_weapon_pivot.position = _base_offset + _melee_offset + reload_pos + Vector3(
 		_sway_offset.x + bob_x,
-		_sway_offset.y - bob_y,
+		_sway_offset.y - bob_y + _equip_dip + air_lag_y + land_dip * 0.35,
 		_recoil_offset
 	)
-	_weapon_pivot.rotation = _melee_rot + reload_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, 0.0)
+	_weapon_pivot.rotation = _melee_rot + reload_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, move_roll + crouch_cant)
 
 static func _mat(albedo: Color, rough: float, metal: float, emit: Color = Color.BLACK, emit_e: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
