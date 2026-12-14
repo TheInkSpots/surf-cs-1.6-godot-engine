@@ -22,6 +22,7 @@ var water_volumes: Array[Dictionary] = [] ## {"aabb": AABB, "surface_y": float}
 var vehicles: Array[BuggyVehicle] = []
 var ragdoll_spawns: Array[Dictionary] = [] ## {"pos": Vector3, "yaw": float, "color": Color}
 var active_ragdolls: Array[RagdollActor] = []
+var weapon_spawns: Array[Dictionary] = [] ## {"weapon_id": StringName, "pos": Vector3}
 
 func build_map() -> void:
 	pass

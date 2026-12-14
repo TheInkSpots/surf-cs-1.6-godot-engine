@@ -65,7 +65,8 @@ static func add_surf_ramp(
 	height_m: float,
 	length_m: float,
 	yaw_deg: float,
-	mat_id: StringName
+	mat_id: StringName,
+	pitch_deg: float = 0.0
 ) -> StaticBody3D:
 	var hw: float = width_m * 0.5
 	var hl: float = length_m * 0.5
@@ -81,7 +82,7 @@ static func add_surf_ramp(
 
 	var body := StaticBody3D.new()
 	body.position = center_m
-	body.rotation_degrees.y = yaw_deg
+	body.rotation_degrees = Vector3(pitch_deg, yaw_deg, 0.0)
 	body.collision_layer = SourceConstants.LAYER_WORLD
 	body.collision_mask = 0
 

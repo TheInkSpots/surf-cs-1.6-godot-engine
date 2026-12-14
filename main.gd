@@ -9,6 +9,7 @@ extends Node3D
 const PLAYER_SCENE: PackedScene = preload("res://features/player/player.tscn")
 const BOT_SCENE: PackedScene = preload("res://features/combat/bot_actor.tscn")
 const DROPPED_WEAPON_SCRIPT: GDScript = preload("res://features/weapons/dropped_weapon.gd")
+const SURF_SANDBOX_05_SCRIPT: GDScript = preload("res://features/maps/surf_sandbox_05.gd")
 
 @onready var world_container: Node3D = %WorldContainer
 @onready var hud: GameHUD = %GameHUD
@@ -111,6 +112,8 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 			current_map = DeDust2Map.new()
 		&"surf_sandbox_01":
 			current_map = SurfSandbox01.new()
+		&"surf_sandbox_05":
+			current_map = SURF_SANDBOX_05_SCRIPT.new() as MapBase
 		_:
 			current_map = SurfSandbox04.new()
 
@@ -144,6 +147,7 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 	rules.reset_match(current_map.map_type)
 	_spawn_bots()
 	_spawn_all_actors(true)
+	_spawn_map_weapons()
 
 	EventBus.map_loaded.emit(current_map.map_id, current_map.map_type)
 	EventBus.toast_requested.emit("Loaded %s" % current_map.map_title, Color(0.4, 0.92, 1.0))
@@ -301,6 +305,7 @@ func _step_player_triggers(dt: float) -> void:
 	player.in_buy_zone = false
 	player.in_bomb_site = &""
 	player.in_ladder_volume = false
+	player.solver.surface_friction = 1.0
 
 	for trig: Dictionary in hits:
 		var kind: StringName = trig["kind"]
@@ -354,6 +359,13 @@ func _step_player_triggers(dt: float) -> void:
 					player.solver.velocity_hu.y = maxf(player.solver.velocity_hu.y * 1.15, add_y)
 					player.solver.on_ground = false
 					player.play_sfx(&"boost_whoosh")
+			&"slick_surface":
+				player.solver.surface_friction = float(data.get("friction", 0.25))
+			&"trigger_push":
+				var accel_hu: Vector3 = data.get("accel_hu", Vector3(0.0, 1200.0, 0.0))
+				player.solver.velocity_hu += accel_hu * dt
+				if accel_hu.y > 200.0:
+					player.solver.on_ground = false
 			&"blast_pad":
 				if _blast_pad_cooldown <= 0.0:
 					_blast_pad_cooldown = 1.2
@@ -454,6 +466,7 @@ func _start_next_round() -> void:
 	_clear_dropped_weapons()
 	if current_map != null:
 		current_map.reset_dynamic_props()
+		_spawn_map_weapons()
 	economy.start_round()
 	rules.start_round()
 	_spawn_all_actors(not player.is_alive)
@@ -674,6 +687,14 @@ func _clear_dropped_weapons() -> void:
 func _spawn_dropped_weapon(wid: StringName, clip_amt: int, reserve_amt: int, origin: Vector3, throw_vel: Vector3, from_id: int) -> void:
 	var dw: RigidBody3D = DROPPED_WEAPON_SCRIPT.spawn(world_container, wid, clip_amt, reserve_amt, origin, throw_vel, from_id)
 	dropped_weapons.append(dw)
+
+func _spawn_map_weapons() -> void:
+	if current_map == null or current_map.weapon_spawns.is_empty():
+		return
+	for ws: Dictionary in current_map.weapon_spawns:
+		var wid: StringName = ws.get("weapon_id", &"ak47")
+		var wdata: WeaponData = WeaponCatalog.get_weapon(wid)
+		_spawn_dropped_weapon(wid, wdata.clip_size, wdata.max_reserve, ws["pos"], Vector3.ZERO, -1)
 
 func _on_weapon_drop_requested(drop_info: Dictionary, origin: Vector3, throw_vel: Vector3) -> void:
 	var wid: StringName = drop_info.get("weapon_id", &"")

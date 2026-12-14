@@ -84,6 +84,15 @@ func _build_ui() -> void:
 	map_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(map_row)
 
+	var btn_m5 := Button.new()
+	btn_m5.text = "surf_sandbox_05 [5-STG]"
+	btn_m5.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_m5.pressed.connect(func() -> void:
+		EventBus.map_change_requested.emit(&"surf_sandbox_05")
+		close_menu()
+	)
+	map_row.add_child(btn_m5)
+
 	var btn_lab := Button.new()
 	btn_lab.text = "surf_sandbox_04 [LAB]"
 	btn_lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL

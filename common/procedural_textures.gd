@@ -103,6 +103,20 @@ static func get_material(mat_id: StringName) -> StandardMaterial3D:
 			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 			mat.roughness = 0.12
+		&"surf_ice":
+			mat.albedo_texture = _make_grid_texture(Color(0.58, 0.86, 0.98), Color(0.84, 0.96, 1.0), 128, 32)
+			mat.roughness = 0.08
+			mat.metallic = 0.18
+			mat.uv1_triplanar = true
+			mat.uv1_scale = Vector3(0.4, 0.4, 0.4)
+		&"wind_push":
+			mat.albedo_color = Color(0.32, 0.88, 1.0, 0.18)
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			mat.emission_enabled = true
+			mat.emission = Color(0.25, 0.82, 1.0)
+			mat.emission_energy_multiplier = 0.45
 		_:
 			mat.albedo_color = Color(0.6, 0.6, 0.6)
 

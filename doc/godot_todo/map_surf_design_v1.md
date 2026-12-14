@@ -1,4 +1,4 @@
-You are a cs counter strike game map designer. reference the map 1 and following classic cs counter strike game map designer guideline (space sensory, levels, platform, speed, stair, ladder, vehicle) to design map 3 ; map requirments : more complex, longer, weapons, stair , ladder; and Player can select maps in the start manu.
+You are a cs counter strike game map designer. reference the map 1 4 and following classic cs counter strike game map designer guideline (space sensory, levels, platform, speed, stair, ladder, vehicle) to design map 5 ; map requirments : more complex, longer, weapons, stair , ladder; and Player can select maps in the start manu.
 
 physics:
 Source Engine physics is split into two distinct mathematical systems: **deterministic player movement** (`CGameMovement`, inherited from QuakeWorld and GoldSrc) and **rigid-body dynamics** (`VPhysics`, powered by a modified Havok solver).

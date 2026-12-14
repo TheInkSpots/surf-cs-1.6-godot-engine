@@ -26,6 +26,13 @@ var _sens_slider: HSlider
 var _fov_spin: SpinBox
 
 const MAP_INFO: Dictionary = {
+	&"surf_sandbox_05": {
+		"label": "surf_sandbox_05 — Grand 5-Stage Surf & Summit",
+		"desc": "Long 5-stage CS 1.6 surf gauntlet: Ice slide-in, Stair & Ladder Tower, Swimmable Water Canyon + Updraft, S-Curve & Summit Combat/Buggy Arena.",
+		"default_bots": false,
+		"airaccel": 150.0,
+		"maxvel": 5000.0,
+	},
 	&"surf_sandbox_04": {
 		"label": "surf_sandbox_04 — Feature Testing Lab",
 		"desc": "All-in-one proving ground: Gravity Gun + Buoyancy Pool, Ragdoll Blast Stage, 4WD Buggy Track & Ladder/Multiply Surf Bay.",
@@ -144,7 +151,7 @@ func _build_ui() -> void:
 	map_hdr.modulate = Color(1.0, 0.85, 0.35)
 	left_col.add_child(map_hdr)
 
-	for mid: StringName in [&"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2"]:
+	for mid: StringName in [&"surf_sandbox_05", &"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2"]:
 		var btn := Button.new()
 		btn.text = MAP_INFO[mid]["label"]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
