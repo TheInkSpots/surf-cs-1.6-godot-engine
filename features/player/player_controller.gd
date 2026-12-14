@@ -243,9 +243,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.pressed:
+			# On macOS, Cocoa maps Ctrl+LeftClick to MOUSE_BUTTON_RIGHT with ctrl_pressed=true
+			var is_mac_ctrl_lmb: bool = OS.get_name() == "macOS" and mb.button_index == MOUSE_BUTTON_RIGHT and mb.ctrl_pressed
 			if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 				_scroll_jump_queued = true
-			elif mb.button_index == MOUSE_BUTTON_LEFT:
+			elif mb.button_index == MOUSE_BUTTON_LEFT or is_mac_ctrl_lmb:
 				if weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.GRAVGUN:
 					_gravgun_punt()
 				else:
@@ -309,17 +311,21 @@ func _physics_process(delta: float) -> void:
 	var use_held: bool = false
 
 	if not _input_locked:
-		forward_move = Input.get_axis(&"move_back", &"move_forward")
-		side_move = Input.get_axis(&"move_left", &"move_right")
-		jump_pressed = Input.is_action_pressed(&"jump")
+		# Combine InputMap actions with physical key polling so holding Ctrl (Crouch) never
+		# blocks WASD movement, jumping, shooting, grenades, or C4 on macOS/desktop.
+		var fwd_pos: float = 1.0 if (Input.is_action_pressed(&"move_forward") or Input.is_physical_key_pressed(KEY_W)) else 0.0
+		var fwd_neg: float = 1.0 if (Input.is_action_pressed(&"move_back") or Input.is_physical_key_pressed(KEY_S)) else 0.0
+		var side_pos: float = 1.0 if (Input.is_action_pressed(&"move_right") or Input.is_physical_key_pressed(KEY_D)) else 0.0
+		var side_neg: float = 1.0 if (Input.is_action_pressed(&"move_left") or Input.is_physical_key_pressed(KEY_A)) else 0.0
+		forward_move = fwd_pos - fwd_neg
+		side_move = side_pos - side_neg
+		jump_pressed = Input.is_action_pressed(&"jump") or Input.is_physical_key_pressed(KEY_SPACE)
 		jump_just = jump_just or Input.is_action_just_pressed(&"jump")
-		duck_held = Input.is_action_pressed(&"duck") or Input.is_key_pressed(KEY_CTRL)
-		walk_held = Input.is_action_pressed(&"walk")
-		fire_held = Input.is_action_pressed(&"fire_primary") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-		# On macOS, Ctrl+Left-Click can report as Right-Click; allow it when crouched with C4
-		if duck_held and weapon_system.active_weapon != null and weapon_system.active_weapon.fire_kind == WeaponData.FireKind.BOMB:
-			fire_held = fire_held or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-		use_held = Input.is_action_pressed(&"use_action")
+		duck_held = Input.is_action_pressed(&"duck") or Input.is_physical_key_pressed(KEY_CTRL)
+		walk_held = Input.is_action_pressed(&"walk") or Input.is_physical_key_pressed(KEY_SHIFT)
+		var mac_ctrl_lmb_held: bool = OS.get_name() == "macOS" and duck_held and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+		fire_held = Input.is_action_pressed(&"fire_primary") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or mac_ctrl_lmb_held
+		use_held = Input.is_action_pressed(&"use_action") or Input.is_physical_key_pressed(KEY_E)
 
 	_scroll_jump_queued = false
 	if _ladder_jump_cooldown > 0.0:
