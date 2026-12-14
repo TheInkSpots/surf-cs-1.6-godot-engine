@@ -119,7 +119,9 @@ static func add_surf_ramp(
 	parent.add_child(body)
 	return body
 
-## Builds a staircase with <= 16u step rises (effortlessly climbed by StepMove's 18u step size).
+## Builds a staircase with crisp visual steps + a smooth CS 1.6 playerclip wedge collider
+## (slope <= 45 deg, n_y >= 0.7) so walking forward, backward, or strafing sideways across
+## stairs is 100% smooth without catching on step risers.
 static func add_stairs(
 	parent: Node3D,
 	start_bottom_center: Vector3,
@@ -135,29 +137,41 @@ static func add_stairs(
 	var step_run: float = total_run_m / float(steps)
 	var yaw: float = atan2(-dir.x, -dir.z)
 
+	# Visual discrete steps (no individual riser collisions to snag on)
+	var mat: StandardMaterial3D = ProceduralTextures.get_material(mat_id)
 	for i: int in range(steps):
 		var h: float = step_rise * float(i + 1)
 		var center: Vector3 = start_bottom_center + dir * (step_run * (float(i) + 0.5)) + Vector3(0.0, h * 0.5, 0.0)
-		var body := StaticBody3D.new()
-		body.position = center
-		body.rotation.y = yaw
-		body.collision_layer = SourceConstants.LAYER_WORLD
-		body.collision_mask = 0
-
-		var sz := Vector3(width_m, h, step_run)
-		var cs := CollisionShape3D.new()
-		var bs := BoxShape3D.new()
-		bs.size = sz
-		cs.shape = bs
-		body.add_child(cs)
-
 		var mi := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		bm.size = sz
-		bm.material = ProceduralTextures.get_material(mat_id)
+		bm.size = Vector3(width_m, h, step_run)
+		bm.material = mat
 		mi.mesh = bm
-		body.add_child(mi)
-		parent.add_child(body)
+		mi.position = center
+		mi.rotation.y = yaw
+		parent.add_child(mi)
+
+	# Smooth single-wedge ConvexPolygonShape3D playerclip collider (classic Valve CS mapping)
+	var hw: float = width_m * 0.5
+	var wedge_body := StaticBody3D.new()
+	wedge_body.position = start_bottom_center
+	wedge_body.rotation.y = yaw
+	wedge_body.collision_layer = SourceConstants.LAYER_WORLD
+	wedge_body.collision_mask = 0
+	var shape := ConvexPolygonShape3D.new()
+	# In local space after yaw = atan2(-dir.x, -dir.z), -Z is along dir (ascending)
+	shape.points = PackedVector3Array([
+		Vector3(-hw, 0.0, 0.0),
+		Vector3(hw, 0.0, 0.0),
+		Vector3(-hw, 0.0, -total_run_m),
+		Vector3(hw, 0.0, -total_run_m),
+		Vector3(-hw, total_rise_m, -total_run_m),
+		Vector3(hw, total_rise_m, -total_run_m),
+	])
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	wedge_body.add_child(cs)
+	parent.add_child(wedge_body)
 
 static func add_trigger_volume(
 	map: MapBase,
@@ -288,16 +302,17 @@ static func add_ladder(
 		rung.rotation.y = yaw
 		map.add_child(rung)
 
-	# Swept ladder trigger volume standing slightly proud of the wall
-	var trig_center: Vector3 = bottom_center + n * 0.32 + Vector3(0.0, height_m * 0.5, 0.0)
-	var span_x: float = absf(right.x) * width_m + absf(n.x) * 0.72
-	var span_z: float = absf(right.z) * width_m + absf(n.z) * 0.72
+	# Swept ladder trigger volume: kept tight to the ladder face (+n side) so walking near
+	# the upper deck never drags the player; extends just slightly over the lip for smooth top entry.
+	var trig_center: Vector3 = bottom_center + n * 0.34 + Vector3(0.0, height_m * 0.5 + 0.05, 0.0)
+	var span_x: float = absf(right.x) * (width_m + 0.15) + absf(n.x) * 0.62
+	var span_z: float = absf(right.z) * (width_m + 0.15) + absf(n.z) * 0.62
 	add_trigger_volume(
 		map,
 		&"ladder",
 		trig_center,
-		Vector3(maxf(span_x, 0.72), height_m + 0.3, maxf(span_z, 0.72)),
-		{"normal": n, "climb_speed": climb_speed_hu}
+		Vector3(maxf(span_x, 0.62), height_m + 0.25, maxf(span_z, 0.62)),
+		{"normal": n, "climb_speed": climb_speed_hu, "top_y": bottom_center.y + height_m}
 	)
 
 static func add_buggy(map: MapBase, pos_m: Vector3, yaw: float = 0.0) -> BuggyVehicle:

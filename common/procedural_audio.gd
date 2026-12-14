@@ -51,7 +51,7 @@ static func get_sfx(sfx_id: StringName) -> AudioStreamWAV:
 		&"prop_break":
 			stream = _synth_gunshot(0.20, 180.0, 0.75, 0.85, 0.60)
 		&"water_splash":
-			stream = _synth_splash(0.24, 91)
+			stream = _synth_splash(0.12, 91)
 		&"weapon_pickup":
 			stream = _synth_tone(0.08, 620.0, 980.0, 0.25, false)
 		&"reload_click":
@@ -132,13 +132,15 @@ static func _synth_splash(duration: float, seed_val: int) -> AudioStreamWAV:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
 	var lp: float = 0.0
+	var prev_lp: float = 0.0
 	for i: int in range(count):
 		var t: float = float(i) / float(SAMPLE_RATE)
-		var env: float = minf(t / 0.015, 1.0) * exp(-t * 11.0)
+		var env: float = minf(t / 0.008, 1.0) * exp(-t * 24.0)
 		var raw: float = rng.randf_range(-1.0, 1.0)
-		lp = lp * 0.62 + raw * 0.38
-		var bubble: float = sin(TAU * (320.0 + 180.0 * sin(t * 45.0)) * t) * 0.14
-		var sample: float = clampf((lp * 0.55 + bubble) * env, -1.0, 1.0)
+		lp = lp * 0.45 + raw * 0.55
+		var airy: float = lp - prev_lp * 0.70
+		prev_lp = lp
+		var sample: float = clampf(airy * 0.36 * env, -1.0, 1.0)
 		data.encode_s16(i * 2, int(sample * 32767.0))
 	return _wrap_wav(data)
 

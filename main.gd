@@ -321,6 +321,7 @@ func _step_player_triggers(dt: float) -> void:
 				player.in_ladder_volume = true
 				player.active_ladder_normal = data.get("normal", Vector3.FORWARD)
 				player.active_ladder_speed = data.get("climb_speed", 210.0)
+				player.active_ladder_top_y = float(data.get("top_y", 99999.0))
 			&"surf_start":
 				_surf_stage = 1
 				_surf_running = true

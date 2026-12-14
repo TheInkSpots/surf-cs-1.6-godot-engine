@@ -463,8 +463,8 @@ func get_horizontal_speed_hu() -> float:
 	return Vector2(velocity_hu.x, velocity_hu.z).length()
 
 ## Source func_ladder movement: bypasses gravity, climbs along 3D look pitch
-## when holding W/S, strafes laterally across rungs with A/D, and jumps off
-## cleanly along ladder_normal on Space.
+## when holding W/S, strafes laterally across rungs with A/D, smoothly enters
+## downward from the upper platform lip, and jumps off cleanly on Space.
 func step_ladder_movement(
 	body: CharacterBody3D,
 	yaw: float,
@@ -474,7 +474,8 @@ func step_ladder_movement(
 	jump_just_pressed: bool,
 	ladder_normal: Vector3,
 	climb_speed_hu: float,
-	dt: float
+	dt: float,
+	ladder_top_y: float = 99999.0
 ) -> bool:
 	on_ladder = true
 	on_ground = false
@@ -485,27 +486,67 @@ func step_ladder_movement(
 		on_ladder = false
 		return true
 
+	var n: Vector3 = Vector3(ladder_normal.x, 0.0, ladder_normal.z).normalized()
 	var basis_vecs: Array[Vector3] = horizontal_basis_from_yaw(yaw)
 	var fwd_xz: Vector3 = basis_vecs[0]
 	var right_xz: Vector3 = basis_vecs[1]
 
-	# Project 3D view pitch onto ladder plane: looking up + W climbs up, looking down + W climbs down
 	var look_3d := Vector3(fwd_xz.x * cos(pitch), sin(pitch), fwd_xz.z * cos(pitch)).normalized()
+	var at_top_lip: bool = body.global_position.y >= ladder_top_y - 0.18
 	var climb_vel: Vector3 = Vector3.ZERO
+
 	if absf(forward_move) > 0.05:
-		var vertical_sign: float = clampf(look_3d.y * 1.45, -1.0, 1.0)
-		if absf(vertical_sign) < 0.2:
-			vertical_sign = 1.0 if look_3d.dot(-ladder_normal) > -0.2 else -1.0
-		climb_vel += Vector3.UP * (forward_move * vertical_sign * climb_speed_hu)
-		# Gentle pull toward ladder plane so player stays engaged
-		climb_vel += (-ladder_normal) * (absf(forward_move) * 35.0)
+		var facing_wall: bool = fwd_xz.dot(-n) > 0.15
+		var vertical_sign: float
+		if look_3d.y < -0.18:
+			# Looking down + W climbs down; looking down + S climbs up
+			vertical_sign = -1.0
+		elif look_3d.y > 0.18:
+			# Looking up + W climbs up; looking up + S climbs down
+			vertical_sign = 1.0
+		elif at_top_lip:
+			# At the upper deck lip looking level: walking forward off the edge descends!
+			vertical_sign = -1.0 if not facing_wall else 1.0
+		else:
+			vertical_sign = 1.0 if facing_wall else -1.0
+
+		var vert_cmd: float = forward_move * vertical_sign
+		climb_vel += Vector3.UP * (vert_cmd * climb_speed_hu)
+
+		if at_top_lip and vert_cmd > 0.05:
+			# Cleanly top out onto the upper deck and release ladder capture
+			velocity_hu = (-n) * 155.0 + Vector3.UP * 95.0
+			on_ladder = false
+			_try_player_move(body, dt)
+			return true
+		elif at_top_lip and vert_cmd < -0.05:
+			# Guide gently outward (+n) past the deck lip onto the rungs
+			climb_vel += n * 95.0
+		else:
+			# Gentle pull toward ladder plane while mid-shaft
+			climb_vel += (-n) * (absf(forward_move) * 35.0)
+
 	if absf(side_move) > 0.05:
-		var tangent: Vector3 = Vector3.UP.cross(ladder_normal).normalized()
+		var tangent: Vector3 = Vector3.UP.cross(n).normalized()
 		var side_proj: float = right_xz.dot(tangent)
 		climb_vel += tangent * (side_move * signf(side_proj if absf(side_proj) > 0.1 else 1.0) * climb_speed_hu * 0.72)
 
 	velocity_hu = climb_vel
 	_try_player_move(body, dt)
+	return false
+
+## Source-style surface skim jump when surfing/wading at water_level == 1:
+## preserves full horizontal surf momentum so players can water-skip / bhop across water.
+func try_water_surface_jump(jump_pressed: bool, jump_just_pressed: bool) -> bool:
+	if jump_just_pressed:
+		jump_buffer_timer = 0.12
+	if jump_pressed or jump_buffer_timer > 0.0:
+		jump_buffer_timer = 0.0
+		velocity_hu.y = sqrt(2.0 * sv_gravity * SourceConstants.JUMP_HEIGHT_HU)
+		on_ground = false
+		on_surf_ramp = false
+		water_jump_timer = 0.24
+		return true
 	return false
 
 ## Source-style WaterMove + CheckWaterJump: buoyancy float at surface,
@@ -560,10 +601,14 @@ func step_water_movement(
 					prev_yaw = yaw
 					return
 
-	# Source WaterMove: linear + quadratic fluid drag (Source_Rapier_engine_maths.md §1.D)
-	var spd: float = velocity_hu.length()
-	var drag: float = exp(-(1.6 + 0.0025 * spd) * dt)
-	velocity_hu *= drag
+	# Light vertical damping when swimming; preserve horizontal surf speed when jumping on water
+	if not jump_pressed:
+		var drag: float = exp(-1.2 * dt)
+		velocity_hu.y *= drag
+		var h_spd: float = Vector2(velocity_hu.x, velocity_hu.z).length()
+		if h_spd <= max_speed:
+			velocity_hu.x *= drag
+			velocity_hu.z *= drag
 
 	# 3D swimming wish vector along full view pitch
 	var basis_vecs: Array[Vector3] = horizontal_basis_from_yaw(yaw)
@@ -595,10 +640,10 @@ func step_water_movement(
 		if absf(depth_err_m) < 0.25 and not jump_pressed:
 			velocity_hu.y *= exp(-3.2 * dt)
 
-	# Surface jump: pressing Space while floating at the surface hops out of the water like Source Engine
-	if jump_pressed and water_lvl == 2 and body.global_position.y >= water_surface_y - hull_h_m * 0.80:
-		velocity_hu.y = maxf(velocity_hu.y, 245.0)
-		water_jump_timer = 0.22
+	# Surface jump: pressing Space while floating at the surface hops out of the water preserving full surf speed
+	if jump_pressed and water_lvl == 2 and body.global_position.y >= water_surface_y - hull_h_m * 0.85:
+		velocity_hu.y = maxf(velocity_hu.y, sqrt(2.0 * sv_gravity * SourceConstants.JUMP_HEIGHT_HU))
+		water_jump_timer = 0.24
 
 	_clamp_velocity()
 	_try_player_move(body, dt)

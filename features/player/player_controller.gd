@@ -69,7 +69,9 @@ var _prev_water_level: int = 0
 var in_ladder_volume: bool = false
 var active_ladder_normal: Vector3 = Vector3.FORWARD
 var active_ladder_speed: float = 200.0
+var active_ladder_top_y: float = 99999.0
 var _ladder_jump_cooldown: float = 0.0
+var _stair_smooth_y: float = 0.0
 
 # --- Vehicle Driving State ---
 var active_vehicle: BuggyVehicle = null
@@ -343,7 +345,7 @@ func _physics_process(delta: float) -> void:
 		solver.velocity_hu.x = 0.0
 		solver.velocity_hu.z = 0.0
 
-	# Water entry/exit splash SFX
+	# Water entry/exit splash SFX (no speed reduction — preserves surf momentum)
 	if (water_level_ref >= 1 and _prev_water_level == 0) or (water_level_ref == 0 and _prev_water_level >= 2):
 		play_sfx(&"water_splash")
 	_prev_water_level = water_level_ref
@@ -352,8 +354,17 @@ func _physics_process(delta: float) -> void:
 	_prev_vel_y_hu = solver.velocity_hu.y
 
 	# 1. Ladder vs Source Water vs Standard Source + Rapier CGameMovement
-	if in_ladder_volume and _ladder_jump_cooldown <= 0.0:
-		var jumped_off: bool = solver.step_ladder_movement(
+	var engage_ladder: bool = in_ladder_volume and _ladder_jump_cooldown <= 0.0
+	# Never hijack movement when walking near the top of a ladder on the upper deck
+	# unless the player is intentionally stepping outward onto the ladder drop-off
+	if engage_ladder and not solver.on_ladder and solver.on_ground and global_position.y >= active_ladder_top_y - 0.18:
+		var wish_check: Dictionary = SourceMovementSolver.compute_wish(yaw, forward_move, side_move, 1.0)
+		var wdir: Vector3 = wish_check["dir"]
+		if wdir.dot(active_ladder_normal) <= 0.35:
+			engage_ladder = false
+
+	if engage_ladder:
+		var released_ladder: bool = solver.step_ladder_movement(
 			self,
 			yaw,
 			pitch,
@@ -362,10 +373,11 @@ func _physics_process(delta: float) -> void:
 			jump_just,
 			active_ladder_normal,
 			active_ladder_speed,
-			delta
+			delta,
+			active_ladder_top_y
 		)
-		if jumped_off:
-			_ladder_jump_cooldown = 0.30
+		if released_ladder:
+			_ladder_jump_cooldown = 0.28
 	elif water_level_ref >= 2:
 		solver.step_water_movement(
 			self,
@@ -384,7 +396,10 @@ func _physics_process(delta: float) -> void:
 	else:
 		solver.on_ladder = false
 		solver.water_level = water_level_ref
-		var move_cap: float = weapon_system.get_max_speed_hu() * (0.86 if water_level_ref == 1 else 1.0)
+		if water_level_ref == 1:
+			if solver.try_water_surface_jump(jump_pressed, jump_just):
+				play_sfx(&"water_splash")
+		var move_cap: float = weapon_system.get_max_speed_hu()
 		solver.step_movement(
 			self,
 			collision_shape,
@@ -402,9 +417,13 @@ func _physics_process(delta: float) -> void:
 	# 2. Player Footstep, Ladder Rung & Landing Audio
 	_step_footstep_audio(pre_pos, walk_held)
 
-	# 3. Smooth eye height transition between standing (64u) and ducking (46u)
+	# 3. Smooth eye height transition + Source SmoothViewOnStairs camera smoothing
+	var step_dy: float = global_position.y - pre_pos.y
+	if solver.on_ground and absf(step_dy) > 0.015 and absf(step_dy) < 0.40:
+		_stair_smooth_y = clampf(_stair_smooth_y - step_dy, -0.35, 0.35)
+	_stair_smooth_y = lerpf(_stair_smooth_y, 0.0, minf(delta * 16.0, 1.0))
 	var target_eye_hu: float = SourceConstants.EYE_DUCK_HEIGHT_HU if solver.is_ducking else SourceConstants.EYE_STAND_HEIGHT_HU
-	var target_eye_m: float = SourceConstants.hu_to_m(target_eye_hu)
+	var target_eye_m: float = SourceConstants.hu_to_m(target_eye_hu) + _stair_smooth_y
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_eye_m, minf(delta * 18.0, 1.0))
 
 	# 4. Step Fixed Gravity Gun Carry & Energy Beam
@@ -562,8 +581,9 @@ func play_sfx(sfx_id: StringName) -> void:
 	_sfx_pool_idx = (_sfx_pool_idx + 1) % _sfx_pool.size()
 	p.stream = ProceduralAudio.get_sfx(sfx_id)
 	var is_shot: bool = String(sfx_id).begins_with("shot_")
-	p.pitch_scale = randf_range(0.96, 1.04) if is_shot else 1.0
-	p.volume_db = -1.5 if is_shot else -6.0
+	var is_splash: bool = sfx_id == &"water_splash"
+	p.pitch_scale = randf_range(0.96, 1.04) if is_shot else (randf_range(0.95, 1.12) if is_splash else 1.0)
+	p.volume_db = -1.5 if is_shot else (-14.0 if is_splash else -6.0)
 	p.play()
 
 func _on_weapon_changed_sync(_wid: StringName, _dname: String, _clip: int, _res: int, _zoom: int, _sil: bool, _burst: bool) -> void:
