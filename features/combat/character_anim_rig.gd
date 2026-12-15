@@ -74,11 +74,20 @@ func build_rig(base_color: Color, weapon_id: StringName = &"m4a1") -> void:
 	else:
 		_add_box(_arm_r, Vector3(0.06, 0.08, 0.58), Vector3(0.0, -0.02, -0.38), dark_mat)
 
-	# Left Arm (forend support)
+	# Left Arm (forend support, or off-hand Chargin' Shield for Medieval Sword Knights)
 	_arm_l = Node3D.new()
 	_arm_l.position = Vector3(-0.26, 0.44, 0.0)
 	_torso.add_child(_arm_l)
 	_add_box(_arm_l, Vector3(0.12, 0.12, 0.34), Vector3(0.06, -0.05, -0.16), _body_mat)
+	if weapon_id == &"sword":
+		var sh_wood := StandardMaterial3D.new()
+		sh_wood.albedo_color = Color(0.38, 0.24, 0.13)
+		var sh_gold := StandardMaterial3D.new()
+		sh_gold.albedo_color = Color(0.85, 0.68, 0.22)
+		sh_gold.metallic = 0.75
+		_add_box(_arm_l, Vector3(0.34, 0.42, 0.05), Vector3(-0.04, -0.04, -0.34), sh_wood)
+		_add_box(_arm_l, Vector3(0.07, 0.34, 0.065), Vector3(-0.04, -0.04, -0.345), sh_gold)
+		_add_box(_arm_l, Vector3(0.26, 0.07, 0.065), Vector3(-0.04, 0.0, -0.345), sh_gold)
 
 	# Left & Right Articulated Legs (Hip -> Upper Leg -> Knee -> Lower Leg)
 	_leg_l = Node3D.new()

@@ -297,6 +297,7 @@ func _build_ui() -> void:
 	quit_btn.add_theme_font_size_override("font_size", 16)
 	quit_btn.modulate = Color(1.0, 0.45, 0.40)
 	quit_btn.pressed.connect(func() -> void: get_tree().quit())
+	quit_btn.visible = not OS.has_feature("web")
 	foot_row.add_child(quit_btn)
 
 func _make_lbl(t: String) -> Label:

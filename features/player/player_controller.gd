@@ -512,7 +512,8 @@ func _physics_process(delta: float) -> void:
 		solver.is_ducking,
 		solver.on_ladder,
 		water_level_ref,
-		_land_dip_y
+		_land_dip_y,
+		_shield_charge_timer > 0.0
 	)
 
 	_hud_sync_accum += delta
@@ -661,7 +662,7 @@ func _equip_slot(slot_num: int) -> void:
 
 func _sync_viewmodel() -> void:
 	if viewmodel != null and weapon_system.active_weapon != null:
-		viewmodel.set_weapon(weapon_system.active_weapon, weapon_system.silenced)
+		viewmodel.set_weapon(weapon_system.active_weapon, weapon_system.silenced, weapon_system.has_shield())
 
 func _apply_camera_rotation() -> void:
 	head_pivot.transform.basis = Basis()

@@ -607,7 +607,7 @@ func _on_buy_item_requested(item_id: StringName) -> void:
 			if player.cash >= w.price:
 				player.cash -= w.price
 				player.weapon_system.give_weapon(w.weapon_id, true)
-				player.viewmodel.set_weapon(player.weapon_system.active_weapon, player.weapon_system.silenced)
+				player.viewmodel.set_weapon(player.weapon_system.active_weapon, player.weapon_system.silenced, player.weapon_system.has_shield())
 				player.play_sfx(&"cash")
 			else:
 				EventBus.toast_requested.emit("Insufficient funds for %s ($%d)" % [w.display_name, w.price], Color(1.0, 0.4, 0.35))

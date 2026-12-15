@@ -13,6 +13,8 @@ var _muzzle_flash: MeshInstance3D
 var _silencer_mesh: MeshInstance3D
 var _mag_mesh: Node3D
 var _arrow_mesh: Node3D
+var _offhand_shield: Node3D
+var _has_offhand_shield: bool = false
 var _mag_base_pos: Vector3 = Vector3.ZERO
 var _bow_draw: float = 0.0
 
@@ -53,21 +55,24 @@ func _ready() -> void:
 	_muzzle_flash.visible = false
 	_weapon_pivot.add_child(_muzzle_flash)
 
-func set_weapon(data: WeaponData, silenced: bool = false) -> void:
+func set_weapon(data: WeaponData, silenced: bool = false, offhand_shield: bool = false) -> void:
 	if data == null:
 		return
-	if _current_weapon_id == data.weapon_id:
+	var want_offhand: bool = offhand_shield and data.weapon_id == &"sword"
+	if _current_weapon_id == data.weapon_id and _has_offhand_shield == want_offhand:
 		if _silencer_mesh != null:
 			_silencer_mesh.visible = silenced
 		return
 
 	_current_weapon_id = data.weapon_id
+	_has_offhand_shield = want_offhand
 	_equip_dip = -0.16
 	for child: Node in _mesh_root.get_children():
 		child.queue_free()
 	_silencer_mesh = null
 	_mag_mesh = null
 	_arrow_mesh = null
+	_offhand_shield = null
 
 	# Shared PBR palette
 	var primary_mat: StandardMaterial3D = _mat(data.body_color, 0.40, 0.50)
@@ -110,6 +115,8 @@ func set_weapon(data: WeaponData, silenced: bool = false) -> void:
 			_build_knife(chrome_mat, dark_mat, steel_mat)
 		&"sword":
 			_build_sword(chrome_mat, wood_mat, gold_mat, steel_mat)
+			if want_offhand:
+				_build_offhand_shield(wood_mat, gold_mat, steel_mat)
 		&"longbow":
 			_build_longbow(wood_mat, dark_mat, chrome_mat, gold_mat)
 		&"shield":
@@ -358,14 +365,34 @@ func _build_longbow(wood: Material, dark: Material, chrome: Material, gold: Mate
 
 func _build_shield(wood: Material, gold: Material, steel: Material) -> void:
 	# Oak kite shield with steel border, embossed gold cross & central boss dome
-	_add_box(Vector3(0.34, 0.40, 0.034), Vector3(-0.08, -0.02, -0.11), wood)
-	_add_box(Vector3(0.37, 0.032, 0.044), Vector3(-0.08, 0.17, -0.11), steel)
-	_add_box(Vector3(0.37, 0.032, 0.044), Vector3(-0.08, -0.21, -0.11), steel)
-	_add_box(Vector3(0.032, 0.41, 0.044), Vector3(-0.25, -0.02, -0.11), steel)
-	_add_box(Vector3(0.032, 0.41, 0.044), Vector3(0.09, -0.02, -0.11), steel)
-	_add_box(Vector3(0.055, 0.34, 0.042), Vector3(-0.08, -0.02, -0.115), gold)
-	_add_box(Vector3(0.28, 0.055, 0.042), Vector3(-0.08, 0.02, -0.115), gold)
-	_add_sphere(0.058, Vector3(-0.08, 0.02, -0.13), gold)
+	_add_shield_parts(_mesh_root, Vector3(-0.08, -0.02, -0.11), wood, gold, steel)
+
+func _build_offhand_shield(wood: Material, gold: Material, steel: Material) -> void:
+	# TF2 Demoknight left-arm off-hand shield worn simultaneously with Claymore Broadsword
+	_offhand_shield = Node3D.new()
+	_offhand_shield.position = Vector3(-0.46, -0.03, 0.02)
+	_offhand_shield.rotation_degrees = Vector3(6.0, 26.0, -8.0)
+	_mesh_root.add_child(_offhand_shield)
+	_add_shield_parts(_offhand_shield, Vector3.ZERO, wood, gold, steel)
+
+func _add_shield_parts(parent: Node3D, base: Vector3, wood: Material, gold: Material, steel: Material) -> void:
+	_add_box_to(parent, Vector3(0.34, 0.40, 0.034), base, wood)
+	_add_box_to(parent, Vector3(0.37, 0.032, 0.044), base + Vector3(0.0, 0.19, 0.0), steel)
+	_add_box_to(parent, Vector3(0.37, 0.032, 0.044), base + Vector3(0.0, -0.19, 0.0), steel)
+	_add_box_to(parent, Vector3(0.032, 0.41, 0.044), base + Vector3(-0.17, 0.0, 0.0), steel)
+	_add_box_to(parent, Vector3(0.032, 0.41, 0.044), base + Vector3(0.17, 0.0, 0.0), steel)
+	_add_box_to(parent, Vector3(0.055, 0.34, 0.042), base + Vector3(0.0, 0.0, -0.005), gold)
+	_add_box_to(parent, Vector3(0.28, 0.055, 0.042), base + Vector3(0.0, 0.04, -0.005), gold)
+	var boss := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.058
+	sm.height = 0.116
+	sm.radial_segments = 12
+	sm.rings = 6
+	sm.material = gold
+	boss.mesh = sm
+	boss.position = base + Vector3(0.0, 0.04, -0.02)
+	parent.add_child(boss)
 
 func _build_banner(wood: Material, gold: Material, cloth: Material) -> void:
 	_add_cyl(0.015, 0.52, Vector3(0.0, 0.06, -0.10), wood, true)
@@ -437,7 +464,8 @@ func update_visuals(
 	is_ducking: bool = false,
 	on_ladder: bool = false,
 	water_level: int = 0,
-	land_dip: float = 0.0
+	land_dip: float = 0.0,
+	is_charging: bool = false
 ) -> void:
 	visible = not is_scoped
 	_recoil_offset = lerpf(_recoil_offset, 0.0, minf(delta * 16.0, 1.0))
@@ -516,6 +544,12 @@ func update_visuals(
 		_recoil_offset
 	)
 	_weapon_pivot.rotation = _melee_rot + reload_rot + Vector3(_recoil_pitch, -_sway_offset.x * 1.6, move_roll + crouch_cant)
+
+	if _offhand_shield != null:
+		var target_sp: Vector3 = Vector3(-0.26, 0.04, -0.16) if is_charging else Vector3(-0.46, -0.03, 0.02)
+		var target_sr: Vector3 = Vector3(0.0, deg_to_rad(8.0), 0.0) if is_charging else Vector3(deg_to_rad(6.0), deg_to_rad(26.0), deg_to_rad(-8.0))
+		_offhand_shield.position = _offhand_shield.position.lerp(target_sp, minf(delta * 14.0, 1.0))
+		_offhand_shield.rotation = _offhand_shield.rotation.lerp(target_sr, minf(delta * 14.0, 1.0))
 
 static func _mat(albedo: Color, rough: float, metal: float, emit: Color = Color.BLACK, emit_e: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()

@@ -132,8 +132,13 @@ func get_max_speed_hu() -> float:
 		spd *= 1.20
 	return spd
 
+func has_shield() -> bool:
+	return slots.get(WeaponData.Slot.SECONDARY, &"") == &"shield"
+
 func is_holding_shield() -> bool:
-	return active_weapon != null and active_weapon.fire_kind == WeaponData.FireKind.SHIELD
+	if active_weapon == null:
+		return false
+	return active_weapon.fire_kind == WeaponData.FireKind.SHIELD or (active_weapon.weapon_id == &"sword" and has_shield())
 
 func grant_charge_crit(duration_s: float = 1.6) -> void:
 	_charge_crit_timer = maxf(_charge_crit_timer, duration_s)
@@ -343,10 +348,16 @@ func step_weapons(
 	if active_weapon == null or _reload_timer > 0.0 or _fire_cooldown > 0.0:
 		return
 
-	# Knife & Broadsword support LMB fast slash and RMB heavy strike/backstab
+	# Knife & Broadsword (Sword + Off-hand Shield: RMB triggers Demoknight Charge when ready, else heavy strike)
 	if active_weapon.fire_kind == WeaponData.FireKind.MELEE:
 		var is_sword: bool = active_weapon.weapon_id == &"sword"
 		if secondary_just_pressed:
+			if is_sword and has_shield() and _shield_charge_cd <= 0.0:
+				_shield_charge_cd = 6.0
+				_charge_crit_timer = 2.0
+				sfx_requested.emit(&"shield_charge")
+				shield_charge_requested.emit()
+				return
 			_execute_melee_swing(camera, viewmodel, true)
 			_fire_cooldown = 1.05 if is_sword else 1.0
 			return
