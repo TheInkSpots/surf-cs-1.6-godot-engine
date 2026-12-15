@@ -8,6 +8,8 @@ signal game_launch_requested(config: Dictionary)
 
 var _selected_map: StringName = &"surf_sandbox_04"
 var _selected_team: int = SourceConstants.Team.TERRORIST
+var _map_catalog: Dictionary = {}
+var _map_order: Array[StringName] = []
 
 var _map_desc_label: Label
 var _map_buttons: Dictionary = {}
@@ -69,13 +71,36 @@ const MAP_INFO: Dictionary = {
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	_build_map_catalog()
 	_build_ui()
 	_select_map(&"surf_sandbox_04")
 	_select_team(SourceConstants.Team.TERRORIST)
 
+func _build_map_catalog() -> void:
+	_map_catalog = MAP_INFO.duplicate(true)
+	_map_order = [&"surf_sandbox_05", &"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2", &"medieval_keep"]
+	var discovered: Dictionary = DualMapLoader.discover_maps_in_dir("res://features/maps")
+	for mid_var: Variant in discovered.keys():
+		var mid: StringName = mid_var
+		if _map_catalog.has(mid):
+			continue
+		var path: String = String(discovered[mid])
+		var ext: String = path.get_extension().to_upper()
+		var base: String = path.get_file().get_basename()
+		var is_comp: bool = base.to_lower().begins_with("de_") or base.to_lower().begins_with("cs_")
+		_map_catalog[mid] = {
+			"label": "%s [%s]" % [base, ext],
+			"desc": "Imported %s map (%s)." % [ext, path.get_file()],
+			"default_bots": is_comp,
+			"airaccel": 10.0 if is_comp else 150.0,
+			"maxvel": 3500.0 if is_comp else 5000.0,
+			"path": path,
+		}
+		_map_order.append(mid)
+
 func _select_map(map_id: StringName) -> void:
 	_selected_map = map_id
-	var info: Dictionary = MAP_INFO[map_id]
+	var info: Dictionary = _map_catalog[map_id]
 	_map_desc_label.text = info["desc"]
 	_bots_check.button_pressed = info["default_bots"]
 	_medieval_check.button_pressed = bool(info.get("default_medieval", false))
@@ -94,6 +119,7 @@ func _on_launch_pressed() -> void:
 	visible = false
 	game_launch_requested.emit({
 		"map_id": _selected_map,
+		"map_path": _map_catalog[_selected_map].get("path", ""),
 		"player_team": _selected_team,
 		"bots_enabled": _bots_check.button_pressed,
 		"single_player_restart": _sp_restart_check.button_pressed,
@@ -163,13 +189,24 @@ func _build_ui() -> void:
 	map_hdr.modulate = Color(1.0, 0.85, 0.35)
 	left_col.add_child(map_hdr)
 
-	for mid: StringName in [&"surf_sandbox_05", &"surf_sandbox_04", &"surf_sandbox_01", &"de_dust2", &"medieval_keep"]:
+	var map_scroll := ScrollContainer.new()
+	map_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	map_scroll.custom_minimum_size = Vector2(0, 210)
+	map_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	left_col.add_child(map_scroll)
+
+	var map_list := VBoxContainer.new()
+	map_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_list.add_theme_constant_override("separation", 6)
+	map_scroll.add_child(map_list)
+
+	for mid: StringName in _map_order:
 		var btn := Button.new()
-		btn.text = MAP_INFO[mid]["label"]
+		btn.text = _map_catalog[mid]["label"]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(0, 38)
+		btn.custom_minimum_size = Vector2(0, 36)
 		btn.pressed.connect(_select_map.bind(mid))
-		left_col.add_child(btn)
+		map_list.add_child(btn)
 		_map_buttons[mid] = btn
 
 	_map_desc_label = Label.new()

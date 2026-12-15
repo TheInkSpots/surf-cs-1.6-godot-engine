@@ -109,20 +109,33 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 		current_map.queue_free()
 		current_map = null
 
-	match map_id:
-		&"de_dust2":
-			current_map = DeDust2Map.new()
-		&"surf_sandbox_01":
-			current_map = SurfSandbox01.new()
-		&"surf_sandbox_05":
-			current_map = SURF_SANDBOX_05_SCRIPT.new() as MapBase
-		&"medieval_keep":
-			current_map = MEDIEVAL_KEEP_SCRIPT.new() as MapBase
-		_:
-			current_map = SurfSandbox04.new()
+	var imported: bool = false
+	var custom_path: String = String(overrides.get("map_path", ""))
+	if custom_path.is_empty():
+		var discovered: Dictionary = DualMapLoader.discover_maps_in_dir("res://features/maps")
+		if discovered.has(map_id):
+			custom_path = String(discovered[map_id])
+
+	if not custom_path.is_empty():
+		current_map = DualMapLoader.load_from_file(custom_path)
+		imported = current_map != null
+
+	if current_map == null:
+		match map_id:
+			&"de_dust2":
+				current_map = DeDust2Map.new()
+			&"surf_sandbox_01":
+				current_map = SurfSandbox01.new()
+			&"surf_sandbox_05":
+				current_map = SURF_SANDBOX_05_SCRIPT.new() as MapBase
+			&"medieval_keep":
+				current_map = MEDIEVAL_KEEP_SCRIPT.new() as MapBase
+			_:
+				current_map = SurfSandbox04.new()
 
 	world_container.add_child(current_map)
-	current_map.build_map()
+	if not imported:
+		current_map.build_map()
 	player.footstep_sfx_id = current_map.footstep_sfx_id
 
 	bots_enabled = overrides.get("bots_enabled", current_map.default_bots_enabled)
@@ -323,8 +336,13 @@ func _step_player_triggers(dt: float) -> void:
 			&"bomb_site":
 				player.in_bomb_site = data.get("site", &"A")
 			&"ladder":
+				var ln: Vector3 = data.get("normal", Vector3.FORWARD)
+				if bool(data.get("bidirectional", false)):
+					var trig_aabb: AABB = trig["aabb"]
+					if (curr_pos - trig_aabb.get_center()).dot(ln) < 0.0:
+						ln = -ln
 				player.in_ladder_volume = true
-				player.active_ladder_normal = data.get("normal", Vector3.FORWARD)
+				player.active_ladder_normal = ln
 				player.active_ladder_speed = data.get("climb_speed", 210.0)
 				player.active_ladder_top_y = float(data.get("top_y", 99999.0))
 			&"surf_start":
@@ -381,8 +399,18 @@ func _step_player_triggers(dt: float) -> void:
 					var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 					VPhysicsHelpers.apply_radial_explosion(space, orig, data.get("radius_hu", 420.0), data.get("damage", 180.0), 1.8)
 					EventBus.toast_requested.emit("RAGDOLL BLAST DETONATED!", Color(1.0, 0.45, 0.25))
+			&"trigger_hurt":
+				var hurt_dmg: float = float(data.get("dmg", 100.0))
+				if current_map.map_type == SourceConstants.MapType.SURF and hurt_dmg >= 100.0:
+					_respawn_at_surf_checkpoint()
+				elif player.is_alive and hurt_dmg > 0.0:
+					player.apply_blast_damage(hurt_dmg * dt * 2.0, Vector3.ZERO, -1, "World", SourceConstants.Team.SPECTATOR, &"world")
 			&"teleport":
-				_respawn_at_surf_checkpoint()
+				if data.has("dest_pos"):
+					player.spawn_at(data["dest_pos"], float(data.get("dest_yaw", player.yaw)), player_team, false, false)
+					_prev_player_pos = player.global_position
+				else:
+					_respawn_at_surf_checkpoint()
 
 func _on_player_interact() -> void:
 	if current_map == null or player == null or player.active_vehicle != null:

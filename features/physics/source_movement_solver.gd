@@ -509,8 +509,8 @@ func step_ladder_movement(
 	var at_top_lip: bool = body.global_position.y >= ladder_top_y - 0.18
 
 	if at_top_lip and climb_vel.y > 20.0:
-		# Cleanly top out onto the upper deck and release ladder capture
-		velocity_hu = (-n) * 155.0 + Vector3.UP * 95.0
+		# Cleanly top out onto the upper deck (165 hu/s rises ~0.32m, clearing the 0.18m lip)
+		velocity_hu = (-n) * 155.0 + Vector3.UP * 165.0
 		on_ladder = false
 		_try_player_move(body, dt)
 		return true

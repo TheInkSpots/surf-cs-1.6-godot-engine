@@ -1,3 +1,6 @@
+/Applications/Godot.app/Contents/MacOS/Godot --headless --export-release "Web" docs/index.html
+
+
 You are a Game developer; Finish the specs first, no code first.
 
 repomix --compress --ignore "docs/,dev_notes/"
