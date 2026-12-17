@@ -1,5 +1,7 @@
 # CONTEXT.md — CS 1.6 Surf & `de_dust2` (Godot 4.8+)
 
+Gameplay demo: https://theinkspots.github.io/surf-cs-1.6-godot-engine/
+
 ## 1. Project Overview
 A Counter-Strike 1.6 Surf & `de_dust2` tactical FPS built in **Godot 4.8+** (**GDScript 2.0**, **Forward Plus**, **Jolt Physics**) with **zero external art/audio assets** (100% procedural textures, meshes, and 16-bit WAV audio).
 
