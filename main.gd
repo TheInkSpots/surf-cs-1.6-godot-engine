@@ -110,15 +110,21 @@ func load_map(map_id: StringName, overrides: Dictionary = {}) -> void:
 		current_map = null
 
 	var imported: bool = false
-	var custom_path: String = String(overrides.get("map_path", ""))
-	if custom_path.is_empty():
-		var discovered: Dictionary = DualMapLoader.discover_maps_in_dir("res://features/maps")
-		if discovered.has(map_id):
-			custom_path = String(discovered[map_id])
-
-	if not custom_path.is_empty():
-		current_map = DualMapLoader.load_from_file(custom_path)
+	if overrides.has("uploaded_map"):
+		var up: Dictionary = overrides["uploaded_map"]
+		current_map = DualMapLoader.load_from_bytes(String(up["filename"]), up["bytes"], up["wads"])
 		imported = current_map != null
+
+	if current_map == null:
+		var custom_path: String = String(overrides.get("map_path", ""))
+		if custom_path.is_empty():
+			var discovered: Dictionary = DualMapLoader.discover_maps_in_dir("res://features/maps")
+			if discovered.has(map_id):
+				custom_path = String(discovered[map_id])
+
+		if not custom_path.is_empty():
+			current_map = DualMapLoader.load_from_file(custom_path)
+			imported = current_map != null
 
 	if current_map == null:
 		match map_id:

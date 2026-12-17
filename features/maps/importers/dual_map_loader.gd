@@ -77,6 +77,15 @@ static func load_from_bytes(
 ## Opens a browser <input type="file" accept=".bsp,.wad,.glb" multiple> picker on Web builds
 ## and invokes on_map_loaded.call(map: MapBase) once the selected files finish reading.
 static func open_web_file_picker(on_map_loaded: Callable) -> void:
+	open_web_file_picker_raw(func(filename: String, map_bytes: PackedByteArray, wad_bytes_list: Array[PackedByteArray]) -> void:
+		var map: MapBase = load_from_bytes(filename, map_bytes, wad_bytes_list)
+		if on_map_loaded.is_valid():
+			on_map_loaded.call(map)
+	)
+
+## Opens a browser file picker and returns raw bytes via on_files_ready.call(filename, map_bytes, wad_bytes_list).
+## Uses DataURL base64 transport so binary bytes bridge reliably across all Godot 4.x Web builds.
+static func open_web_file_picker_raw(on_files_ready: Callable) -> void:
 	if not OS.has_feature("web"):
 		push_warning("DualMapLoader.open_web_file_picker is only available on Web builds.")
 		return
@@ -89,22 +98,24 @@ static func open_web_file_picker(on_map_loaded: Callable) -> void:
 		if args.size() < 3:
 			return
 		var fname: String = String(args[0])
-		var data_var: Variant = args[1]
+		var b64: String = String(args[1])
 		var is_last: bool = bool(args[2])
-		var bytes: PackedByteArray = data_var if data_var is PackedByteArray else PackedByteArray()
+		var bytes: PackedByteArray = Marshalls.base64_to_raw(b64) if not b64.is_empty() else PackedByteArray()
 		var ext: String = fname.get_extension().to_lower()
 		if ext == "wad":
 			_web_pending_wads.append(bytes)
-		elif ext == "bsp" or ext == "glb" or ext == "gltf":
+		elif ext in SUPPORTED_EXTENSIONS:
 			_web_pending_map_name = fname
 			_web_pending_map_bytes = bytes
 		if is_last and not _web_pending_map_name.is_empty():
-			var map: MapBase = load_from_bytes(_web_pending_map_name, _web_pending_map_bytes, _web_pending_wads)
+			var out_name: String = _web_pending_map_name
+			var out_bytes: PackedByteArray = _web_pending_map_bytes
+			var out_wads: Array[PackedByteArray] = _web_pending_wads.duplicate()
 			_web_pending_wads.clear()
 			_web_pending_map_name = ""
 			_web_pending_map_bytes = PackedByteArray()
-			if on_map_loaded.is_valid():
-				on_map_loaded.call(map)
+			if on_files_ready.is_valid():
+				on_files_ready.call(out_name, out_bytes, out_wads)
 	)
 
 	var window: JavaScriptObject = JavaScriptBridge.get_interface("window")
@@ -113,7 +124,7 @@ static func open_web_file_picker(on_map_loaded: Callable) -> void:
 		(function() {
 			var input = document.createElement('input');
 			input.type = 'file';
-			input.accept = '.bsp,.wad,.glb';
+			input.accept = '.bsp,.wad,.glb,.gltf';
 			input.multiple = true;
 			input.onchange = function(e) {
 				var files = Array.from(e.target.files || []);
@@ -123,12 +134,14 @@ static func open_web_file_picker(on_map_loaded: Callable) -> void:
 					var reader = new FileReader();
 					reader.onload = function(ev) {
 						remaining -= 1;
-						var bytes = new Uint8Array(ev.target.result);
+						var dataUrl = String(ev.target.result || '');
+						var comma = dataUrl.indexOf(',');
+						var b64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
 						if (window._godotDualMapFileCb) {
-							window._godotDualMapFileCb(file.name, bytes, remaining === 0);
+							window._godotDualMapFileCb(file.name, b64, remaining === 0);
 						}
 					};
-					reader.readAsArrayBuffer(file);
+					reader.readAsDataURL(file);
 				});
 			};
 			input.click();

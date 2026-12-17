@@ -12,6 +12,8 @@ var _map_catalog: Dictionary = {}
 var _map_order: Array[StringName] = []
 
 var _map_desc_label: Label
+var _map_list: VBoxContainer
+var _upload_dialog: FileDialog
 var _map_buttons: Dictionary = {}
 var _t_btn: Button
 var _ct_btn: Button
@@ -117,9 +119,10 @@ func _select_team(team: int) -> void:
 
 func _on_launch_pressed() -> void:
 	visible = false
-	game_launch_requested.emit({
+	var sel_info: Dictionary = _map_catalog[_selected_map]
+	var cfg := {
 		"map_id": _selected_map,
-		"map_path": _map_catalog[_selected_map].get("path", ""),
+		"map_path": sel_info.get("path", ""),
 		"player_team": _selected_team,
 		"bots_enabled": _bots_check.button_pressed,
 		"single_player_restart": _sp_restart_check.button_pressed,
@@ -132,7 +135,63 @@ func _on_launch_pressed() -> void:
 		"sv_gravity": _gravity_spin.value,
 		"sensitivity": _sens_slider.value / 1000.0,
 		"fov": _fov_spin.value,
-	})
+	}
+	if sel_info.has("uploaded_map"):
+		cfg["uploaded_map"] = sel_info["uploaded_map"]
+	game_launch_requested.emit(cfg)
+
+func _on_upload_map_pressed() -> void:
+	if OS.has_feature("web"):
+		DualMapLoader.open_web_file_picker_raw(_register_uploaded_map)
+		return
+	if _upload_dialog == null:
+		_upload_dialog = FileDialog.new()
+		_upload_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
+		_upload_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_upload_dialog.filters = PackedStringArray(["*.bsp, *.wad, *.glb, *.gltf ; CS 1.6 BSP/WAD or GLB Maps"])
+		_upload_dialog.files_selected.connect(_on_desktop_files_selected)
+		add_child(_upload_dialog)
+	_upload_dialog.popup_centered_ratio(0.65)
+
+func _on_desktop_files_selected(paths: PackedStringArray) -> void:
+	var map_name: String = ""
+	var map_bytes := PackedByteArray()
+	var wad_list: Array[PackedByteArray] = []
+	for p: String in paths:
+		var ext: String = p.get_extension().to_lower()
+		var data: PackedByteArray = FileAccess.get_file_as_bytes(p)
+		if data.is_empty():
+			continue
+		if ext == "wad":
+			wad_list.append(data)
+		elif ext in DualMapLoader.SUPPORTED_EXTENSIONS:
+			map_name = p.get_file()
+			map_bytes = data
+	if not map_name.is_empty():
+		_register_uploaded_map(map_name, map_bytes, wad_list)
+
+func _register_uploaded_map(filename: String, map_bytes: PackedByteArray, wad_list: Array[PackedByteArray]) -> void:
+	var base: String = filename.get_file().get_basename()
+	var ext: String = filename.get_extension().to_upper()
+	var mid := StringName("upload_" + base.to_lower())
+	var is_comp: bool = base.to_lower().begins_with("de_") or base.to_lower().begins_with("cs_")
+	_map_catalog[mid] = {
+		"label": "%s [UPLOAD %s]" % [base, ext],
+		"desc": "Client-uploaded %s (%d KB, %d WADs)." % [filename, map_bytes.size() / 1024, wad_list.size()],
+		"default_bots": is_comp,
+		"airaccel": 10.0 if is_comp else 150.0,
+		"maxvel": 3500.0 if is_comp else 5000.0,
+		"uploaded_map": {"filename": filename, "bytes": map_bytes, "wads": wad_list},
+	}
+	if not _map_buttons.has(mid):
+		var btn := Button.new()
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 36)
+		btn.pressed.connect(_select_map.bind(mid))
+		_map_list.add_child(btn)
+		_map_buttons[mid] = btn
+	(_map_buttons[mid] as Button).text = _map_catalog[mid]["label"]
+	_select_map(mid)
 
 func _build_ui() -> void:
 	var bg := ColorRect.new()
@@ -195,10 +254,10 @@ func _build_ui() -> void:
 	map_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	left_col.add_child(map_scroll)
 
-	var map_list := VBoxContainer.new()
-	map_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	map_list.add_theme_constant_override("separation", 6)
-	map_scroll.add_child(map_list)
+	_map_list = VBoxContainer.new()
+	_map_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_map_list.add_theme_constant_override("separation", 6)
+	map_scroll.add_child(_map_list)
 
 	for mid: StringName in _map_order:
 		var btn := Button.new()
@@ -206,8 +265,15 @@ func _build_ui() -> void:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.custom_minimum_size = Vector2(0, 36)
 		btn.pressed.connect(_select_map.bind(mid))
-		map_list.add_child(btn)
+		_map_list.add_child(btn)
 		_map_buttons[mid] = btn
+
+	var upload_btn := Button.new()
+	upload_btn.text = "+ Upload Map (.bsp / .wad / .glb)..."
+	upload_btn.custom_minimum_size = Vector2(0, 34)
+	upload_btn.modulate = Color(0.55, 1.0, 0.72)
+	upload_btn.pressed.connect(_on_upload_map_pressed)
+	left_col.add_child(upload_btn)
 
 	_map_desc_label = Label.new()
 	_map_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

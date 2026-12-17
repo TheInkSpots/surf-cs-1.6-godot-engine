@@ -5,6 +5,8 @@ A Counter-Strike 1.6 Surf & `de_dust2` tactical FPS built in **Godot 4.8+** (**G
 
 It pairs a deterministic **100 Hz (`physics_ticks_per_second = 100`) GoldSrc/Source `CGameMovement` solver** (with Rapier-inspired numerical optimizations) with **Godot Jolt `RigidBody3D` dynamics**, organized by feature folders and decoupled via the `EventBus` autoload.
 
+/Applications/Godot.app/Contents/MacOS/Godot --headless --export-release "Web" docs/index.html
+
 ---
 
 ## 2. Architecture & File Map
