@@ -1,13 +1,15 @@
-# CONTEXT.md — CS 1.6 Surf & `de_dust2` (Godot 4.8+)
+# CS 1.6 Surf & `de_dust2` (Godot 4.8+)
 
 Gameplay demo: https://theinkspots.github.io/surf-cs-1.6-godot-engine/
 
 ## 1. Project Overview
-A Counter-Strike 1.6 Surf & `de_dust2` tactical FPS built in **Godot 4.8+** (**GDScript 2.0**, **Forward Plus**, **Jolt Physics**) with **zero external art/audio assets** (100% procedural textures, meshes, and 16-bit WAV audio).
+A Counter-Strike 1.6 Surf & `de_dust2` tactical FPS built in **Godot 4.8+** (**GDScript 2.0**, **Forward Plus**, **Jolt Physics**) with **zero required external art/audio assets** (100% procedural textures, meshes, and 16-bit WAV audio) plus a **Dual Map Importer** for loading classic **CS 1.6 / GoldSrc v30 `.bsp` + `.wad`** maps and **`.glb` / `.gltf`** scenes at runtime (both Desktop and Web).
 
 It pairs a deterministic **100 Hz (`physics_ticks_per_second = 100`) GoldSrc/Source `CGameMovement` solver** (with Rapier-inspired numerical optimizations) with **Godot Jolt `RigidBody3D` dynamics**, organized by feature folders and decoupled via the `EventBus` autoload.
 
+```bash
 /Applications/Godot.app/Contents/MacOS/Godot --headless --export-release "Web" docs/index.html
+```
 
 ---
 
@@ -49,11 +51,19 @@ features/
 ├── maps/
 │   ├── map_base.gd                  # Spawns, swept triggers, water volumes (query_water_at + prop buoyancy), destructible props + round reset, NavGraph
 │   ├── map_builder_helpers.gd       # Static builders: boxes, ConvexPolygonShape3D surf ramps, stairs, ladders, destructible crates/barrels, buggies
+│   ├── surf_sandbox_05.gd           # Grand 5-stage surf course & summit combat/buggy arena
 │   ├── surf_sandbox_04.gd           # Feature testing lab (GravGun + water buoyancy pool, ragdoll blast stage, buggy track, ladder tower + transparent 1.65x booster)
 │   ├── surf_sandbox_01.gd           # 3-stage surf course, run timer/PB, transparent boosters, fail teleporters, VPhysics bay
-│   └── de_dust2.gd                  # CS 1.6 de_dust2 (T/CT BuyZones, Sites A/B, Long A, Catwalk, Mid, B Tunnels, 24-node NavGraph)
+│   ├── de_dust2.gd                  # CS 1.6 de_dust2 (T/CT BuyZones, Sites A/B, Long A, Catwalk, Mid, B Tunnels, 24-node NavGraph)
+│   ├── medieval_keep.gd             # TF2-style Medieval Mode castle map
+│   └── importers/
+│       ├── dual_map_loader.gd       # Recursive map discovery, .bsp/.glb dispatcher, Web JavaScriptBridge multi-file picker
+│       ├── bsp_v30_parser.gd        # GoldSrc v30 .bsp binary parser (15 lumps, Z-up->Y-up, multi-surface ArrayMesh, Jolt BVH, entities)
+│       ├── wad3_loader.gd           # Embedded miptex + external WAD3 palette -> ImageTexture decoder ({ alpha-scissor, ! water, CLIP/SKY)
+│       ├── glb_map_importer.gd      # Runtime GLTFDocument loader + Jolt BVH trimesh + node-prefix spawns/triggers
+│       └── test_importers.gd        # Headless self-test for WAD3, BSP v30, and GLB round-trip import
 └── ui/
-    ├── start_menu.gd                # 2-column tactical Start Menu (map cards, team, bots, Source ConVars, Quit)
+    ├── start_menu.gd                # 2-column tactical Start Menu (auto-discovered maps, + Upload Map (.bsp/.wad/.glb), team, bots, Source ConVars)
     ├── hud.gd                       # Radar, HP/AP/Ammo/Speed cards, circular black-masked sniper scope + mil-dot crosshair, underwater tint, fading Kill Feed + Death Recap (Major/Minor dmg), split CT/T Tab Scoreboard
     ├── buy_menu.gd                  # Category sidebar + weapon cards (live $, owned badge, team locks, DMG/ROF/CLIP bars)
     └── pause_menu.gd                # [ESC] Pause & live ConVar/bot settings menu
@@ -88,7 +98,18 @@ features/
 
 ---
 
-## 5. Verification Command
+## 5. Importing Old CS 1.6 (`.bsp` / `.wad`) & `.glb` Maps
+See [doc/DUAL_MAP_IMPORTER_GUIDE.md](doc/DUAL_MAP_IMPORTER_GUIDE.md) for full details.
+
+- **Drop-in Discovery (Desktop / Bundled):** Place `.bsp` (+ sibling `.wad` files) or `.glb`/`.gltf` files anywhere under `features/maps/` (including subfolders). `StartMenu` and `main.gd` auto-discover them on launch.
+- **Client-Side Upload (Web & Desktop):** Click **`+ Upload Map (.bsp / .wad / .glb)...`** in the Start Menu and multi-select a `.bsp` together with any external `.wad` files (e.g. `halflife.wad`, `cstrike.wad`), or a `.glb`/`.gltf` file.
+- **Supported GoldSrc v30 Features:** `*0` world geometry + `CLIP` collision in Jolt BVH, embedded `miptex` & external `WAD3` textures (`{` alpha-scissor, `!` water), `info_player_deathmatch` / `info_player_start`, `func_buyzone`, `func_bomb_target`, `trigger_teleport` (`info_teleport_destination` / `info_target`), `trigger_push`, `trigger_hurt`, `func_ladder`, `func_water`, `func_breakable`, and `func_wall`/`func_detail`/`func_illusionary`.
+- **Web PCK Note:** Client-side upload works out of the box on Web without bundling maps. To bake `.bsp`/`.wad` files directly into `docs/index.pck`, add `include_filter="*.bsp, *.wad, *.glb, *.gltf"` in `export_presets.cfg`.
+
+---
+
+## 6. Verification Commands
 ```bash
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . --script res://features/maps/importers/test_importers.gd
 ```
